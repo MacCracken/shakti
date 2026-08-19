@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-08-19
+
+Toolchain and manifest maintenance. Recovers three stdlib dependencies a
+cyml parser defect had been silently discarding, moves the toolchain pin to
+the installed compiler, and widens the format gate to the file set CI
+actually checks.
+
 ### Fixed
 
 - **`cyrius.cyml` silently dropped three declared stdlib deps.** The cyml
@@ -37,13 +44,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Toolchain pin bumped 6.2.12 → 6.5.29**, matching the installed compiler and
-  clearing the drift warning `cyrius distlib` had been emitting. The newer
-  `cyrfmt` applies a different canonical continuation indent, so four `src/`
-  and eight `tests/tcyr/` files are reformatted — whitespace only, no semantic
-  change.
+  clearing the drift warning `cyrius distlib` had been emitting (6.5.29 verified
+  as a released tag — the CI installer fetches the pin, so an unreleased one
+  fails the install step). The newer `cyrfmt` applies a different canonical
+  continuation indent, so fourteen files across `src/`, `tests/tcyr/`,
+  `tests/bcyr/`, and `tests/integration/` are reformatted — whitespace only, no
+  semantic change.
 - **sakshi 2.3.0 → 2.4.10.** Its one behaviour change is scoped to
   `sakshi_log_kv` under `SK_OUT_HOOK`; shakti uses only `sakshi_info`,
   `sakshi_warn`, and `sakshi_set_level`, so it is unaffected.
+- **Format gate in `CLAUDE.md` widened to match CI.** The documented gate checked
+  only `src/*.cyr` and `tests/tcyr/*.tcyr`, but CI checks every `.cyr`/`.tcyr`/
+  `.bcyr` outside `lib/` and `dist/` — so drift in `tests/bcyr/core.bcyr` and
+  `tests/integration/consumer_probe.cyr` passed locally and failed in CI. The
+  gate now mirrors CI's glob list exactly — five directories spanning `.cyr`,
+  `.tcyr`, `.bcyr`, and `.fcyr` — with a note to keep the two in sync, and a
+  warning that a multi-file `cyrfmt --check` reports only the first drifting
+  file and masks the rest.
 
 ## [0.7.0] - 2026-06-16
 

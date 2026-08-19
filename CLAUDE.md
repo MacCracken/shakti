@@ -25,7 +25,16 @@ Run after every work phase and after every review phase:
 ```
 cyrius test                                   # unit + property-fuzz suites
 sh tests/integration/cli.sh                   # CLI + consumer-bundle probe
-cyrfmt --check src/*.cyr tests/tcyr/*.tcyr    # format (silent = clean)
+# format — this glob list mirrors .github/workflows/ci.yml "Format check"
+# EXACTLY; keep the two in sync or CI catches what this misses. It spans
+# five directories, not just src/ and tests/tcyr/, and includes .bcyr and
+# .fcyr. Check per-file: a multi-file `cyrfmt --check a b c` reports only
+# the first drifting file and masks the rest.
+for f in src/*.cyr tests/tcyr/*.tcyr tests/bcyr/*.bcyr \
+         fuzz/*.fcyr tests/integration/*.cyr; do
+    [ -f "$f" ] || continue
+    cyrfmt --check "$f"                       # silent = clean
+done
 for f in src/*.cyr; do cyrlint "$f"; done     # lint (must be "0 warnings")
 cyrius build src/main.cyr build/shakti        # must end with OK
 cyrius distlib                                # regenerate dist/shakti.cyr
