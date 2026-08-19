@@ -4,7 +4,7 @@ version = "${file:VERSION}"
 description = "Shakti — AGNOS privilege escalation tool (PAM authentication, TOML policy, audit logging)"
 license = "GPL-3.0-only"
 language = "cyrius"
-cyrius = "6.2.12"
+cyrius = "6.5.29"
 repository = "https://github.com/MacCracken/shakti"
 
 [build]
@@ -23,12 +23,16 @@ output = "build/shakti"
 # top-level `syscall(SYS_EXIT, rc)`). Consumers that want the
 # library API should include `dist/shakti.cyr` alone.
 #
-# IMPORTANT: keep `modules` under `[lib]`, NOT `[build]`. The compiler
-# treats `[build].modules` as an auto-prepend list and inlines every
-# src/ file into the temp before the entry source — which then
-# re-includes them via `src/lib.cyr`'s include directives, producing
-# duplicate-fn / unreachable-fn warnings (the same lesson sigil and
-# agnosys learned). `[lib].modules` is read only by `cyrius distlib`.
+# IMPORTANT: keep `modules` under the lib section, NOT the build section.
+# The compiler treats a build-section `modules` key as an auto-prepend list
+# and inlines every src/ file into the temp before the entry source — which
+# then re-includes them via `src/lib.cyr`'s include directives, producing
+# duplicate-fn / unreachable-fn warnings (the same lesson sigil and agnosys
+# learned). A lib-section `modules` key is read only by `cyrius distlib`.
+#
+# Bracket-free on purpose: see the EDITOR GUARD note in the deps section.
+# A bracketed token in this comment would be read as a section header and
+# would silently re-home the `modules` key below it.
 modules = [
     "src/lib.cyr",
     "src/validate.cyr",
@@ -45,6 +49,11 @@ modules = [
 ]
 
 [deps]
+# EDITOR GUARD: never write a bracketed token anywhere inside this array.
+# The cyml parser scans for section headers BEFORE stripping comments, so a
+# bracketed word in a comment ends the array on that line and silently drops
+# every entry below it - no error, no warning. Name sections in prose
+# instead ("the defaults table", "the deps stdlib list").
 stdlib = [
     "syscalls",
     "string",
@@ -72,12 +81,12 @@ stdlib = [
     "assert",
     "bench",
     "fnptr",
-    # Real-NSS group dispatch (ADR-010, opt-in via [defaults] nss_groups).
-    # fdlopen bootstraps host libc for getgrouplist/getgrgid_r; it requires
-    # mmap + dynlib + fnptr (fnptr already above), and must follow them in
-    # this single-pass include list. Consumers of dist/shakti.cyr that
-    # enable nss_groups must replicate these three in their own [deps]
-    # stdlib (see the integration guide).
+    # Real-NSS group dispatch (ADR-010, opt-in via the nss_groups key in the
+    # defaults table). fdlopen bootstraps host libc for getgrouplist and
+    # getgrgid_r; it requires mmap + dynlib + fnptr (fnptr already above),
+    # and must follow them in this single-pass include list. Consumers of
+    # dist/shakti.cyr that enable nss_groups must replicate these three in
+    # their own deps stdlib list (see the integration guide).
     "mmap",
     "dynlib",
     "fdlopen",
@@ -88,8 +97,8 @@ stdlib = [
 # and init_tracing(). Zero-alloc hot path, fixed stack buffers, no env
 # reads — safe in the setuid post-fork path. Cyrius does not resolve
 # transitive deps, so downstream consumers of dist/shakti.cyr must
-# replicate this block alongside [deps.shakti] (see README § Dependencies).
+# replicate the shakti dep block alongside it (see README § Dependencies).
 [deps.sakshi]
 git = "https://github.com/MacCracken/sakshi.git"
-tag = "2.3.0"
+tag = "2.4.10"
 modules = ["dist/sakshi.cyr"]

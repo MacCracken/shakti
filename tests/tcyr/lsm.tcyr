@@ -14,7 +14,7 @@ fn t_describe_none() {
 
 fn t_describe_selinux() {
     assert_eq(streq(lsm_describe("system_u:system_r:httpd_t:s0", 0),
-    "selinux=system_u:system_r:httpd_t:s0"), 1, "selinux only");
+        "selinux=system_u:system_r:httpd_t:s0"), 1, "selinux only");
 }
 
 fn t_describe_apparmor() {
@@ -23,7 +23,7 @@ fn t_describe_apparmor() {
 
 fn t_describe_both() {
     assert_eq(streq(lsm_describe("u:r:t:s0", "nginx"), "selinux=u:r:t:s0 apparmor=nginx"),
-    1, "both joined by space");
+      1, "both joined by space");
 }
 
 fn t_apply_none_is_noop() {

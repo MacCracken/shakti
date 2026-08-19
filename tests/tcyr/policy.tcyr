@@ -77,7 +77,7 @@ fn t_timestamp_ttl_overflow_rejected() {
     var p = _parse_src(s);
     # Default TTL is DEFAULT_TIMESTAMP_TTL_SECS = 300.
     assert_eq(def_ttl(policy_defaults(p)), 300,
-    "overflow-wrapping TTL rejected, default preserved");
+      "overflow-wrapping TTL rejected, default preserved");
 }
 
 fn t_multiline_array_with_deny() {
@@ -133,7 +133,7 @@ fn t_capabilities_bad_name_fails_closed() {
     var p = _parse_src("[[rules]]\nuser = \"x\"\ncapabilities = [\"CAP_NONSENSE\"]\n");
     var r = vec_get(policy_rules(p), 0);
     assert_eq(caps_parse_set(rule_capabilities(r)), 0 - 1,
-    "unknown cap name fails the set closed");
+      "unknown cap name fails the set closed");
 }
 
 # ── session logging field (ADR-008) ────────────────────
@@ -143,7 +143,7 @@ fn t_log_session_defaults() {
     var d = policy_defaults(p);
     assert_eq(def_log_session(d), 0, "log_session default off");
     assert_eq(streq(def_session_log_dir(d), "/var/log/agnos/sessions"), 1,
-    "session_log_dir default path");
+      "session_log_dir default path");
     var r = vec_get(policy_rules(p), 0);
     assert_eq(rule_log_session(r), 0 - 1, "rule log_session defaults to inherit (-1)");
 }
@@ -171,7 +171,7 @@ fn t_lsm_context_fields() {
     assert_eq(streq(rule_apparmor_profile(ra), ""), 1, "absent apparmor_profile = empty");
     var rb = vec_get(policy_rules(p), 1);
     assert_eq(streq(rule_selinux_context(rb), "system_u:system_r:httpd_t:s0"), 1,
-    "selinux_context parsed");
+      "selinux_context parsed");
     assert_eq(streq(rule_apparmor_profile(rb), "nginx"), 1, "apparmor_profile parsed");
 }
 
@@ -242,14 +242,14 @@ fn t_authz_deploy_nopasswd() {
 fn t_authz_deploy_denied() {
     var p = _sample_policy();
     var r = check_authorization(p, "deploy", _groups_empty(), "root",
-    "/usr/bin/systemctl stop firewall");
+      "/usr/bin/systemctl stop firewall");
     assert_eq(authz_status(r), AZ_DENIED, "deploy can't stop firewall");
 }
 
 fn t_authz_deploy_allow_with_arg_wildcard() {
     var p = _sample_policy();
     var r = check_authorization(p, "deploy", _groups_empty(), "root",
-    "/usr/bin/systemctl restart nginx");
+      "/usr/bin/systemctl restart nginx");
     assert_eq(authz_status(r), AZ_ALLOWED, "deploy can restart *");
     assert_eq(authz_aux(r), 0, "still NOPASSWD");
 }

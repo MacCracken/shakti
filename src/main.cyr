@@ -397,7 +397,7 @@ fn _apply_lsm_or_die(se_ctx, aa_prof) {
 # execve, replacing shakti. Unchanged behaviour from before ADR-008,
 # plus the optional LSM exec-context transition (ADR-009).
 fn _exec_target(resolved, argv_vec, env_vec, target_user, target_uid, target_gid,
-cap_mask, se_ctx, aa_prof) {
+  cap_mask, se_ctx, aa_prof) {
     # Close fds > stderr to prevent leaking inherited fds to the child.
     syscall(SYS_CLOSE_RANGE, 3, 0 - 1, 0);   # available on modern kernels; ignore error
 
@@ -461,7 +461,7 @@ fn _open_session_log(dir, caller, suffix) {
 # passed log fds must already be open (see _open_session_log); the caller
 # owns closing them on early error.
 fn _exec_target_pty(resolved, argv_vec, env_vec, target_user, target_uid,
-target_gid, cap_mask, logfd, inlogfd, caller, se_ctx, aa_prof) {
+  target_gid, cap_mask, logfd, inlogfd, caller, se_ctx, aa_prof) {
     var start = _shk_now_secs();
     # Headers only when actually logging — logfd == -1 is the no-transcript
     # PTY case (ADR-011 lateral-move isolation).
@@ -604,7 +604,7 @@ fn shk_run() {
         var ir = invalidate_timestamp(caller);
         if (ir == SHK_OK) {
             audit_log(AUDIT_TIMESTAMP_INVALIDATED, caller,
-            load64(cli + CLI_TARGET), "", 1, "user-requested");
+              load64(cli + CLI_TARGET), "", 1, "user-requested");
             return 0;
         }
         file_write(2, "shakti: ", 8);
@@ -644,10 +644,10 @@ fn shk_run() {
     var nss_st = identity_nss_status();
     if (nss_st == 1) {
         audit_log(AUDIT_NSS_BACKEND, caller, "", "", 1,
-        "nss group dispatch ready (getgrouplist via trusted helper)");
+          "nss group dispatch ready (getgrouplist via trusted helper)");
     } elif (nss_st == 0) {
         audit_log(AUDIT_NSS_BACKEND, caller, "", "", 0,
-        "nss_groups requested but helper unavailable; using /etc/group");
+          "nss_groups requested but helper unavailable; using /etc/group");
     }
     var groups = identity_lookup_groups(caller);
     # List mode
@@ -663,14 +663,14 @@ fn shk_run() {
     cfg_set_auth_mode(config, AUTH_INTERACTIVE);
 
     var eval = evaluate_with_policy(config, policy, caller,
-    caller_uid, caller_gid, groups, load64(cli + CLI_ARGV));
+      caller_uid, caller_gid, groups, load64(cli + CLI_ARGV));
 
     var target = load64(cli + CLI_TARGET);
 
     if (eval_authorized(eval) == 0) {
         var msg = eval_error_msg(eval);
         audit_log(AUDIT_COMMAND, caller, target,
-        eval_resolved_command(eval), 0, msg);
+          eval_resolved_command(eval), 0, msg);
         file_write(2, "shakti: ", 8);
         file_write(2, msg, strlen(msg));
         file_write(2, "\n", 1);
@@ -684,7 +684,7 @@ fn shk_run() {
     var cap_mask = caps_parse_set(eval_capabilities(eval));
     if (cap_mask < 0) {
         audit_log(AUDIT_COMMAND, caller, target,
-        eval_resolved_command(eval), 0, "policy names an unknown capability");
+          eval_resolved_command(eval), 0, "policy names an unknown capability");
         _write_line(2, "shakti: policy rule names an unknown capability; refusing to exec\n");
         return 1;
     }
@@ -699,7 +699,7 @@ fn shk_run() {
             _restore_signals(saved);
             if (ok == 0) {
                 audit_log(AUDIT_AUTH_FAILURE, caller, target,
-                eval_resolved_command(eval), 0, "auth failed");
+                  eval_resolved_command(eval), 0, "auth failed");
                 file_write(2, "shakti: authentication failure\n", 31);
                 return 1;
             }
@@ -740,7 +740,7 @@ fn shk_run() {
         logfd = _open_session_log(sess_dir, caller, ".log");
         if (logfd < 0) {
             audit_log(AUDIT_COMMAND, caller, target, eval_resolved_command(eval), 0,
-            "session logging required but log could not be opened");
+              "session logging required but log could not be opened");
             _write_line(2, "shakti: cannot open session log (session_log_dir must be root-owned); refusing\n");
             return 1;
         }
@@ -748,7 +748,7 @@ fn shk_run() {
             inlogfd = _open_session_log(sess_dir, caller, ".input.log");
             if (inlogfd < 0) {
                 audit_log(AUDIT_COMMAND, caller, target, eval_resolved_command(eval), 0,
-                "keystroke logging required but input log could not be opened");
+                  "keystroke logging required but input log could not be opened");
                 _write_line(2, "shakti: cannot open keystroke log; refusing\n");
                 return 1;
             }
@@ -775,9 +775,9 @@ fn shk_run() {
     if (lateral_only == 1) { str_builder_add_cstr(areason, " (lateral-uid TIOCSTI isolation)"); }
     str_builder_add_cstr(areason, " ; LSM=");
     str_builder_add_cstr(areason,
-    lsm_describe(eval_selinux_context(eval), eval_apparmor_profile(eval)));
+      lsm_describe(eval_selinux_context(eval), eval_apparmor_profile(eval)));
     audit_log(AUDIT_COMMAND, caller, target,
-    eval_resolved_command(eval), 1, str_data(str_builder_build(areason)));
+      eval_resolved_command(eval), 1, str_data(str_builder_build(areason)));
 
     var se_ctx = eval_selinux_context(eval);
     var aa_prof = eval_apparmor_profile(eval);
@@ -787,13 +787,13 @@ fn shk_run() {
     # writing a transcript.
     if (use_pty == 1) {
         return _exec_target_pty(eval_resolved_command(eval),
-        load64(cli + CLI_ARGV), eval_environment(eval),
-        target, target_uid, target_gid, cap_mask, logfd, inlogfd, caller, se_ctx, aa_prof);
+          load64(cli + CLI_ARGV), eval_environment(eval),
+          target, target_uid, target_gid, cap_mask, logfd, inlogfd, caller, se_ctx, aa_prof);
     }
 
     _exec_target(eval_resolved_command(eval),
-    load64(cli + CLI_ARGV), eval_environment(eval),
-    target, target_uid, target_gid, cap_mask, se_ctx, aa_prof);
+      load64(cli + CLI_ARGV), eval_environment(eval),
+      target, target_uid, target_gid, cap_mask, se_ctx, aa_prof);
     return 127;
 }
 

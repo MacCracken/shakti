@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`cyrius.cyml` silently dropped three declared stdlib deps.** The cyml
+  manifest parser scans for section headers *before* stripping comments, so a
+  bracketed token written inside a comment that sits within a multi-line array
+  is read as a new section header — the array terminates on that line and every
+  entry below it is discarded with no error and no warning. The `deps` stdlib
+  array carried an explanatory comment naming two sections in brackets, which
+  truncated it at 19 of its 22 declared entries. The three lost were `mmap`,
+  `dynlib`, and `fdlopen` — exactly the trio the comment existed to explain, and
+  the chain the opt-in `nss_groups` NSS backend (ADR-010) needs. Symptom: plain
+  `cyrius lib sync` vendored 35 files and none of the three, so a fresh clone
+  could not resolve the fdlopen path. The comments are now bracket-free prose
+  and a bracket-free EDITOR GUARD note sits above the array. Upstream parser bug
+  confirmed present in cyrius 6.5.29 and reported separately; background and a
+  reproducer matrix in yantra's `006-no-brackets-inside-manifest-arrays.md`.
+- **Same defect, latent, above the `modules` key.** The comment between the lib
+  section header and `modules` named both the lib and build sections in
+  brackets. It parsed correctly only by accident — the last bracketed token in
+  it happened to be the right one. Any reordering would have silently re-homed
+  `modules` to the build section, which is precisely the auto-prepend failure
+  that comment was written to warn against. Reworded to prose.
+- **`dist/shakti.cyr` shipped without its `include` directives.** The bundle
+  carried the comments explaining each required include but not the includes
+  themselves, so consumers got no `sakshi`, `pam`, `mmap`, `dynlib`, or
+  `fdlopen`. Regenerating under 6.5.29 emits all five.
+
+### Changed
+
+- **Toolchain pin bumped 6.2.12 → 6.5.29**, matching the installed compiler and
+  clearing the drift warning `cyrius distlib` had been emitting. The newer
+  `cyrfmt` applies a different canonical continuation indent, so four `src/`
+  and eight `tests/tcyr/` files are reformatted — whitespace only, no semantic
+  change.
+- **sakshi 2.3.0 → 2.4.10.** Its one behaviour change is scoped to
+  `sakshi_log_kv` under `SK_OUT_HOOK`; shakti uses only `sakshi_info`,
+  `sakshi_warn`, and `sakshi_set_level`, so it is unaffected.
+
 ## [0.7.0] - 2026-06-16
 
 Internal CVE / 0-day security audit (v1.0 criterion). Closes every **Open**
