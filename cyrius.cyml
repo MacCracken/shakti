@@ -4,7 +4,7 @@ version = "${file:VERSION}"
 description = "Shakti — AGNOS privilege escalation tool (PAM authentication, TOML policy, audit logging)"
 license = "GPL-3.0-only"
 language = "cyrius"
-cyrius = "6.6.2"
+cyrius = "6.7.18"
 repository = "https://github.com/MacCracken/shakti"
 
 [build]
@@ -100,5 +100,5 @@ stdlib = [
 # replicate the shakti dep block alongside it (see README § Dependencies).
 [deps.sakshi]
 git = "https://github.com/MacCracken/sakshi.git"
-tag = "2.4.10"
+tag = "2.7.0"
 modules = ["dist/sakshi.cyr"]

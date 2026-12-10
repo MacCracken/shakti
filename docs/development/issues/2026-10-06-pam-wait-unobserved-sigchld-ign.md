@@ -4,6 +4,11 @@
 the two items under *What shakti should do*. Filed 2026-10-06 from the cyrius 6.6.20 closeout.
 The cyrius CVE id is assigned when 6.6.20 is integrated; see the cyrius CHANGELOG [6.6.20].
 
+**Update 2026-12-10**: item 1 is done. shakti 0.7.3 pins cyrius 6.7.18, whose `lib/pam.cyr`
+fails closed on an unobserved wait. The fix is CYRIUS-2026-0029; see the shakti CHANGELOG
+[0.7.3]. Item 2 (reset SIGCHLD at startup) and the `su_authenticate` hardening below are still
+open, so this issue stays open.
+
 ## What was wrong (in cyrius, not in shakti)
 
 `pam_unix_authenticate` (cyrius `lib/pam.cyr`, shakti's `src/auth.cyr:35`) forked

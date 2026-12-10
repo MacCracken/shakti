@@ -61,6 +61,23 @@ change was required.
 
 ## 0.8.x — AGNOS kernel integration — BLOCKED on AGNOS (upstream)
 
+> **Operator ruling, 2026-12-10: shakti is an AGNOS target.** The re-scope floated below ("Linux/aarch64 only;
+> AGNOS N/A by kernel design"), and the agnos issue's 2026-08-31 close note recommending it, are **rejected**.
+> shakti's agnos backend runs on a privilege model in which **users and agents have separate ids** (the
+> cross-repo design lives in agnosticos `docs/development/planning/identity-and-authorization-model.md`).
+> **Decided the same day: the ids are userland identities, enforced by kavach** — the agnos kernel gets no
+> uid/gid, credentialed exec or capset. So the work is shakti's, not the kernel's: an agnos backend that elevates
+> by kavach capability under the caller's user or agent id (ADR-007's capability idea, without the Linux uid
+> transition), blocked only on that kavach identity surface existing. The uid-model items below are superseded.
+> What the agnos target lacks today, from the 0.7.3
+> `--agnos` build (2026-12-10, agnos 1.57.19): no uid/gid (every process is uid 0, no groups); no
+> `setuid`/`setgid`/`setgroups`; capability calls (`capset`, `prctl`) return -38; no `execve` that replaces
+> the process (only spawn-and-wait) and no `dup2` (agnos has `exec_redirect`); `stat` has no owner field; no
+> PTYs, `setsid` or controlling terminal; `waitpid` / `unlink` differ in arguments; and `timestamp.cyr`'s own
+> `SYS_LSTAT` / `SYS_READLINK` numbers override agnos's. (`fork`#96 exists since agnos 1.56.54.) Under the
+> userland-ids decision the uid, setuid, capset and `stat`-owner gaps are by design, not missing features; the
+> exec, `dup2`, PTY and argument-shape differences are what the agnos backend has to work around.
+
 **Blocked: AGNOS has no privilege model to integrate with (verified against
 AGNOS 1.45.10).** AGNOS is by design a single-user, always-root system —
 `getuid`#15 returns `0` ("always root"), and there is **no `setuid`/`setgid`/
@@ -134,3 +151,115 @@ Real but low-priority; pull into a milestone when a consumer needs them.
       opt-in). Remote policy fetch is unblocked by the same trusted-helper
       path but not yet shipped — descoped from the v1.0 gate (pull in when
       a fleet consumer needs it).
+
+## Adopting cmdit (CLI parsing)
+
+Surveyed against cmdit 1.2.6. Its next tag, `1.3.0`, has the same API.
+This is demand-gated, not a forced sweep, and it is **blocked**. cmdit
+cannot express shakti's sudo-shaped grammar, and one cmdit gap would let
+the privileged command line differ from the one typed. Revisit when the
+three cmdit additions below ship (each would be append-only).
+
+The hand-rolled parser lives in `src/cli.cyr`. That file is binary-only:
+it is outside `src/lib.cyr` and the `[lib]` modules, so `dist/shakti.cyr`
+consumers are unaffected. Site map:
+
+- `_parse_cli` (`:110-119`), the argc/argv → vec bridge → `cmdit_argv`.
+- `_parse_cli_from` (`:51-105`), a `streq` chain → `cmdit_new("shakti")`.
+  Pass the literal, never `0`, because argv[0] is caller-controlled under
+  setuid. The flags map as follows:
+  - `-u/--user` (default `"root"`, `:61-65`) and `-p/--policy` (default
+    `default_policy_path()`, `:66-70`) → `cmdit_str`.
+  - `-k/--invalidate`, `-l/--list` and `-c/--check` (`:71-79`) →
+    `cmdit_bool`.
+  - `-h`/`-V` (`:80-85`) already match cmdit's auto letters.
+  - `--` (`:86-88`) is cmdit's terminator.
+- The `CliArgs` struct (`:15-42`) → `cmdit_get_*`, plus a vec built from
+  `cmdit_positional*` for `evaluate_with_policy` and `_build_ptr_array`.
+- `shk_run` (`src/main.cyr:575-584`) → on `CMDIT_RESULT_ERR`, call
+  `_print_usage` and exit 1 (sudo's convention, not `CMDIT_EXIT_USAGE`). On
+  `CMDIT_HELP`, print usage and exit 0. On `CMDIT_VERSION`, keep
+  `shakti_version_string()`, because `scripts/version-bump.sh:47-52`
+  rewrites it.
+- `_print_usage` (`src/main.cyr:176-187`) already writes to fd 2, as
+  `cmdit_help` does. Keep it: the generated rows would print `<str>` and
+  repeat `(default: root)`.
+- shakti has no env fallback. `cmdit_finalize` calls `getenv` only for a
+  `cmdit_env` flag. Registering none keeps the parser env-free on the
+  setuid path.
+
+Blockers and work:
+
+- [ ] **Blocker: stop at the first positional.** The command owns every
+      token after it (`:96-101`, pinned by `tests/tcyr/cli.tcyr:160`), so
+      `shakti ls -la` runs `ls -la`. cmdit parses flags anywhere in argv.
+      `-la` would be `CMDIT_ERR_BUNDLED`, and `shakti /bin/cmd -u bob`
+      would set shakti's own `--user`. cmdit has the mechanism only per
+      verb (`cmdit_verb_trailing_after`, cmdit `src/cmdit.cyr:863`, read by
+      the parse loop at `:614`). shakti needs a top-level setter; the
+      precedent is stdlib `flags_set_stop_at_positional`.
+- [ ] **Blocker: no silent positional cap.** cmdit drops positionals past
+      128 (`CMDIT_POS_MAX`, `src/cmdit.cyr:104`, `:589-594`; its audit
+      accepts this as SEC-3). Here the positionals *are* the command, and
+      `max_command_len` defaults to 4096 bytes (`src/lib.cyr:67`), so
+      `shakti echo $(seq 200)` passes validation. Policy evaluation, the
+      audit record and `execve` would all see a truncated command line,
+      with exit 0. cmdit must grow the array or fail closed.
+- [ ] **Blocker: name the unknown token.** shakti prints
+      `shakti: unknown option: <tok>` (`:92-94`), and
+      `tests/integration/cli.sh:92-95` asserts it. `cmdit_print_error`
+      says only `unknown flag`, and cmdit keeps no offending token to
+      print. The precedent is stdlib `flags_error_arg`.
+- [ ] Decide, once unblocked. These three are unknown options today:
+      - `--user=bob` and `--policy=/x` would become valid.
+      - `--invalidate=0` would set the flag, because cmdit ignores a
+        bool's value (`src/cmdit.cyr:569`).
+      - A lone `-` would become the command.
+
+      Each is a parser-surface change on a setuid binary, so record it in
+      `docs/architecture/threat-model.md`.
+- [ ] `cyrius.cyml`: `"args"` and `"io"` are already in the deps stdlib
+      list, and there is no `"flags"`. Add this after `[deps.sakshi]`:
+
+      ```toml
+      [deps.cmdit]
+      git = "https://github.com/MacCracken/cmdit.git"
+      tag = "1.3.0"
+      modules = ["dist/cmdit.cyr"]
+      ```
+
+      `dist/shakti.deps` does not change. CLAUDE.md's no-unnecessary-deps
+      rule applies, since the dep joins the setuid TCB: cite cmdit's audit
+      and its 1.2.4 security release.
+- [ ] Tests: `tests/tcyr/cli.tcyr` drives `_parse_cli_from` through vec
+      builders (`:16-21`) and reads `CLI_*` offsets. Move every case onto
+      `cmdit_parse_argv` with cstr arrays. Watch the return semantics:
+      today a failure returns `0`, while cmdit returns `CMDIT_HELP` (2) or
+      `CMDIT_VERSION` (3) for `-h`/`-V`, which the struct stored as fields.
+      These stay as they are:
+      - `tests/tcyr/fuzz.tcyr`, which fuzzes `validate_command`.
+      - `fuzz/smoke.fcyr`, a stub.
+      - The `tests/integration/*_probe.cyr` helpers, which read one raw
+        `argv(1)`.
+- [ ] Bar: `tests/integration/cli.sh` (CI, `ci.yml:137`) and `cli.tcyr`
+      green, with help, usage and unknown-option stderr byte-identical.
+      Add a >128-argument row.
+
+See cmdit's `README.md` (API) and `docs/development/roadmap.md` (v2
+backlog, out of scope). kii (`src/cli.cyr`) and anuenue (`src/main.cyr`)
+are the worked migrations.
+
+### Update — cmdit 1.3.1 (2026-10-14)
+
+cmdit 1.3.1 closes one of the three blockers above and one of the
+decisions:
+
+- **No silent positional cap — closed.** The array doubles instead of
+  dropping, and a refused growth fails the parse with `CMDIT_ERR_NOMEM`.
+  A long command line is now kept whole or refused, never truncated.
+- **`--invalidate=0` — closed.** A bool given `=value` is now
+  `CMDIT_ERR_UNEXPECTED_VALUE`, not a set flag.
+
+shakti stays blocked on the other two: stop at the first positional, and
+naming the unknown token. Both are still open in cmdit's roadmap, and
+1.3.1 does not have them. When they ship, pin the tag that does.

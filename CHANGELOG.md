@@ -7,6 +7,92 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.3] - 2026-12-10
+
+### Changed
+
+- **Toolchain `6.6.2` → `6.7.18`, and the sakshi dependency `2.4.10` → `2.7.0`.** No source
+  file needed changing for the move. The only `src/` edit in this release is the version string
+  in `src/lib.cyr`. Nothing in `src/`, the tests, the fuzz harness, the bench or the integration
+  probes uses a word 6.7.x reserved (`trait`, `const`, `true`, `false`, `do`, `dyn` appear only
+  inside strings and comments). The one `!` in the tree is in a comment, so the 6.7.3 change that
+  made `!` a real operator changes nothing here. There are no structs, narrow typed pointers,
+  `f32` values or duplicate functions for the 6.6.16, 6.6.20, 6.7.6, 6.7.8 or 6.7.10 changes to
+  reach. sakshi's public calls that shakti makes (`sakshi_info`, `sakshi_warn`,
+  `sakshi_set_level`, `SK_INFO`) are unchanged in 2.7.0. Since 2.7.0, sakshi escapes control
+  bytes in a message on its text targets, so one audit event is always one line.
+- **`cyrius.lock` regenerated.** It holds the 45-file stdlib closure that a clean `cyrius deps`
+  vendors, plus one commit pin, sakshi 2.7.0 (`99ff6aa`), and ends with the `cyrius 6.7.18`
+  trailer. The old sakshi 2.4.10 row was dropped: a resolve keeps an old tag's row beside the new
+  one, so the lock was deleted and resolved again. `cyrius deps --verify` passes (45 verified),
+  and so does `cyrius deps --locked`.
+- **`dist/shakti.cyr` and `dist/shakti.deps` regenerated.** The bundle now opens with the
+  compile-verified Requires block. The sidecar lists 10 stdlib leaves, down from 22: since cyrius
+  6.6.18 it holds only what compiling the bundle proves it needs, so test-only leaves (`assert`,
+  `bench`) and leaves the Requires chains already bring no longer reach consumers.
+  The verify still names 11 symbols that no stdlib leaf defines on targets shakti does not
+  support yet: raw `SYS_*` numbers on aarch64, macOS and Windows, and `SYS_DUP2`, `sys_prctl`,
+  `SYS_IOCTL`, `STAT_UID` and `sys_execve` on agnos.
+
+### Security
+
+These fixes arrive through the stdlib's `lib/pam.cyr`. shakti calls its
+`pam_unix_authenticate` from `pam_authenticate`, in `src/auth.cyr`.
+
+- **CYRIUS-2026-0029 (cyrius 6.6.20): a wrong password could authenticate when shakti
+  inherited `SIGCHLD = SIG_IGN`.** Under that disposition the kernel reaps `unix_chkpwd` on
+  its own, so `waitpid` fails. The 6.6.2 code then read an uninitialised stack word as the
+  helper's exit status, and a 0 there meant `PAM_AUTH_OK`. Now a verdict that `waitpid` did not
+  observe is `PAM_AUTH_FAIL`. This closes item 1 of
+  `docs/development/issues/2026-10-06-pam-wait-unobserved-sigchld-ign.md`. Item 2 is still open:
+  reset SIGCHLD to SIG_DFL at startup, because under an inherited SIG_IGN every password,
+  correct or not, is now rejected.
+- **CYRIUS-2026-0050 (cyrius 6.7.18): the password is sent to `unix_chkpwd` with its
+  terminating NUL.** Without the NUL the helper read no password at all. Under 6.6.2 a correct
+  password therefore never verified through the PAM path, and because shakti passes `nullok`, an
+  account with an empty password hash accepted any password. Now a correct password verifies.
+  An empty-hash account accepts only the empty password (`nullok` is kept). A password over 512
+  bytes is `PAM_AUTH_FAIL` before the helper runs. This changes what a real login does: re-test
+  the interactive auth path on a host with `unix_chkpwd`. shakti's own suites do not drive the
+  real helper.
+- **CYRIUS-2026-0041 (cyrius 6.7.18): a secure exec loads only the trusted dlopen helper.** In
+  a setuid process, fdlopen now uses only the root-owned `/usr/lib/cyrius/dlopen-helper`. shakti's
+  opt-in NSS group backend already calls `fdlopen_init_trusted` and falls back to `/etc/group` on
+  any failure, so nothing changes for it.
+
+### Verified (6.6.2 → 6.7.18)
+
+- Host build OK; `--version` prints the same string.
+- All 16 `tests/tcyr` suites pass, run one at a time as CI runs them. The assertion count is
+  20,535 before and after, and each suite's count is unchanged: api 44, audit 15, auth 5,
+  caps 23, cli 47, env 61, examples_smoke 17, fragments 13, fuzz 20,101, identity 40, lsm 7,
+  policy 88, session 13, smoke 2, timestamp 12, validate 47.
+- Bare `cyrius test` reports 16 passed, 0 failed, before and after.
+- `cyrius fuzz` 1 passed, and `cyrius test fuzz/smoke.fcyr` ok.
+- `sh tests/integration/cli.sh build/shakti` 21 passed, 0 failed, before and after. This
+  includes the consumer probe against the regenerated bundle, caps_drop 5/5, session_log 6/6
+  and lsm_ctx 3/3.
+- `cyrius vet` clean, the fmt check clean, and the bench 1 passed.
+- The advisory lint went from 23 long-line warnings to 22, all in the tests. The one that
+  dropped out is `tests/tcyr/timestamp.tcyr:44`, a comment rule of box-drawing characters that
+  is 127 bytes but under 120 characters. The 6.7.18 lint measures characters, not bytes.
+- No new compiler warning in any host build or test compile.
+
+### Known — not changed by this release
+
+- **The `--agnos` build is still red.** cyrius 6.7.18 narrows it but does not fix it. There
+  were 25 diagnostics and 8 undefined functions, and now there are 24 and 7. The stdlib's
+  `lib/pam.cyr` now fails closed off Linux, so its `sys_waitpid` arity error is gone, and the
+  agnos stdlib now defines `sys_getgid`. What remains is shakti's Linux privilege model: there is
+  no `sys_setuid`, `sys_setgid`, `sys_setgroups`, `sys_setsid`, `sys_dup2`, `sys_execve` or
+  `sys_prctl` on agnos. The raw `SYS_IOCTL` and `SYS_DUP2` calls are also undefined there, there
+  is no `STAT_UID` in agnos's stat, and agnos's `sys_waitpid` and `sys_unlink` take different
+  arguments. Making it build is a design decision, not a migration. The operator ruled on 2026-12-10
+  that shakti **is** an agnos target, on a privilege model where users and agents have separate ids;
+  the ids are userland identities enforced by kavach, so the agnos kernel gets no uid model and the
+  work is an agnos backend in shakti. `docs/development/roadmap.md` § 0.8.x records the ruling and what
+  that backend has to work around on agnos today.
+
 ## [0.7.2] - 2026-09-11
 
 ### Changed
