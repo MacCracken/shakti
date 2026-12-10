@@ -169,9 +169,9 @@ Process-replacing exec would have made it one.
 
 agnos gets **its own file**, `/etc/agnos/shakti.toml`, in the same grammar.
 It is never the Linux `sudoers.toml`, for a safety reason: on Linux a rule
-with no `capabilities` runs its commands with *full root*, and today's parser
-ignores keys it does not know (`_shk_rule_set` ends in `return 0`). An agnos
-rule read by a Linux shakti would lose its `grant` line and keep the rest.
+with no `capabilities` runs its commands with *full root*, and shakti 0.7.3
+and earlier ignore keys they do not know. An agnos rule read by one of those
+would lose its `grant` line and keep the rest. (Later releases refuse it.)
 
 ```toml
 [[rules]]

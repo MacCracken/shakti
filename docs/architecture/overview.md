@@ -238,9 +238,21 @@ selinux_context = "system_u:system_r:httpd_t:s0"   # SELinux hosts
 3. Both `user` and `group` are OR'd — either can grant access
 4. `require_auth` is AND'd: both the rule and global default must be true
 
+### Refused policies
+
+A policy file that shakti does not fully understand authorizes nothing. These refuse it:
+
+- a key that is not known in its section (`deny_comands`, `capabilites`);
+- a key before the first section;
+- a section other than `[defaults]` and `[[rules]]`.
+
+They used to be skipped. A skipped restriction widens a rule, and because rules are first-match, a skipped `[[rule]]` that would have denied lets a later one allow. The same error in a fragment refuses the whole policy.
+
+`sudo shakti -c` prints the file, the line and the name. Only a caller whose real uid is 0 sees that. Anyone else gets `failed to load policy`, because `-p` names any file and shakti can read all of them.
+
 ### Policy Fragments
 
-Files in `include_dir` (e.g., `/etc/agnos/sudoers.d/*.toml`) are loaded in lexicographic order. Only `[[rules]]` from fragments are used; fragment-level `[defaults]` are ignored. Each fragment undergoes the same security checks as the main policy file.
+Files in `include_dir` (e.g., `/etc/agnos/sudoers.d/*.toml`) are loaded in lexicographic order. Only `[[rules]]` from fragments are used; fragment-level `[defaults]` are ignored. Each fragment undergoes the same security checks as the main policy file. A fragment that fails an ownership or mode check is skipped; one that does not parse refuses the whole policy.
 
 ## Module Structure
 

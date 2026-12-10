@@ -7,6 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+
+- **A policy with an unknown key or section is refused.** Through 0.7.3 it loaded and the part shakti
+  did not know was dropped. Such a file now authorizes nothing, for anyone, and the same error in one
+  `include_dir` fragment refuses the whole policy. **Before upgrading**, keep a root shell open. After
+  installing, run `shakti -c` as root. It names the file, the line and the key:
+
+  ```
+  shakti: failed to load policy: /etc/agnos/sudoers.toml: line 14: unknown key 'deny_comands' in [[rules]]
+  ```
+
+  Refused: a key that is not known in its section, a key before the first section, and a section other
+  than `[defaults]` and `[[rules]]`. Keys are case-sensitive and are written without quotes. Every
+  shipped example loads unchanged.
+
+### Security
+
+- **A misspelled restriction no longer widens a rule.** `deny_comands = [...]` lost the deny list, so the
+  command it named ran. `capabilites = [...]` lost the capability list, and a rule with none runs its
+  command as full root. A misspelled `[[rule]]` lost the whole rule, and since rules are first-match, a
+  later one could then allow what it denied. `shakti -c` reported none of these.
+- **The reason is shown to root only.** It quotes the file, shakti is setuid root, and any caller can name
+  any file with `-p`. A caller whose real uid is not 0 still gets only `failed to load policy`.
+
+### Added
+
+- `policy_parse_error(policy)` and `load_policy_reason(path, out_reason)` for library consumers.
+  `load_policy` still returns 0 for a refused file. `parse_policy` still always returns a policy; a
+  refused one has no rules, `check_authorization` denies everything under it, and `lint_policy` reports
+  the reason as an error.
+- `tests/integration/policy_load.sh`, run by `cli.sh`. It drives the real binary on root-owned files in a
+  user namespace: fragments, `-c`, `-l`, and a setuid copy run by another uid on a file only root can
+  read. Each part is skipped where the host cannot do it.
+
+### Performance
+
+- The checks cost about 4% on `parse_policy` (10.3 → 10.7 µs) and 2 to 3% on `check_authorization` (211 → 216 ns
+  for an allowed admin, 793 → 811 ns for a denial). Each is the best of three `core.bcyr` runs before and
+  after, on one machine.
+
+### Fixed
+
+- **A comment right after an array's `]` is read as a comment.** In `commands = ["/bin/x"]# note = y` the
+  parser stepped over the `#` and read `note` as a key.
+
 ## [0.7.3] - 2026-12-10
 
 ### Changed

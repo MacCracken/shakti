@@ -27,6 +27,7 @@ fn t_parse_annotated_example() {
     var n = _read_example("docs/examples/sudoers.toml", buf, EX_BUF_CAP);
     assert_gt(n, 0, "sudoers.toml readable");
     var pol = parse_policy(buf, n);
+    assert_eq(policy_parse_error(pol), 0, "example has no unknown key or section");
     assert_nonnull(pol, "sudoers.toml parses to a non-null policy");
 
     var d = policy_defaults(pol);
@@ -47,6 +48,7 @@ fn t_annotated_deploy_rule_deny() {
     var buf = alloc(EX_BUF_CAP);
     var n = _read_example("docs/examples/sudoers.toml", buf, EX_BUF_CAP);
     var pol = parse_policy(buf, n);
+    assert_eq(policy_parse_error(pol), 0, "example has no unknown key or section");
     var rules = policy_rules(pol);
     var deploy = vec_get(rules, 2);
     assert_eq(streq(rule_user(deploy), "deploy"), 1, "rule[2] is deploy");
@@ -63,20 +65,24 @@ fn t_fragments_parse_cleanly() {
     var n = _read_example("docs/examples/fragments/main.toml", buf, EX_BUF_CAP);
     assert_gt(n, 0, "main.toml readable");
     var main_pol = parse_policy(buf, n);
+    assert_eq(policy_parse_error(main_pol), 0, "example has no unknown key or section");
     assert_nonnull(main_pol, "main.toml parses");
     # main.toml has only defaults, no rules.
     assert_eq(vec_len(policy_rules(main_pol)), 0, "main.toml has 0 rules");
 
     n = _read_example("docs/examples/fragments/00-base.toml", buf, EX_BUF_CAP);
     var base = parse_policy(buf, n);
+    assert_eq(policy_parse_error(base), 0, "example has no unknown key or section");
     assert_eq(vec_len(policy_rules(base)), 2, "00-base.toml has 2 rules");
 
     n = _read_example("docs/examples/fragments/10-deploy.toml", buf, EX_BUF_CAP);
     var deploy = parse_policy(buf, n);
+    assert_eq(policy_parse_error(deploy), 0, "example has no unknown key or section");
     assert_eq(vec_len(policy_rules(deploy)), 2, "10-deploy.toml has 2 rules");
 
     n = _read_example("docs/examples/fragments/20-ops.toml", buf, EX_BUF_CAP);
     var ops = parse_policy(buf, n);
+    assert_eq(policy_parse_error(ops), 0, "example has no unknown key or section");
     assert_eq(vec_len(policy_rules(ops)), 1, "20-ops.toml has 1 rule");
 }
 
@@ -88,6 +94,7 @@ fn t_annotated_example_lints_clean() {
     var buf = alloc(EX_BUF_CAP);
     var n = _read_example("docs/examples/sudoers.toml", buf, EX_BUF_CAP);
     var pol = parse_policy(buf, n);
+    assert_eq(policy_parse_error(pol), 0, "example has no unknown key or section");
     var warns = lint_policy(pol);
     var nw = vec_len(warns);
     var errors = 0;

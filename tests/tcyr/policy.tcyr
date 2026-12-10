@@ -393,6 +393,106 @@ fn t_lint_unreachable_deny() {
     assert_eq(_has_warn_containing(warns, "unreachable"), 1, "unreachable deny");
 }
 
+# ── Unknown keys and sections refuse the policy ────────────────────
+# A key the loader does not know used to be dropped without a word. A
+# misspelled restriction then vanished and the rule got wider. Such a
+# policy now authorizes nothing.
+
+fn _authz_one(src, caller, command) {
+    var a = check_authorization(_parse_src(src), caller, vec_new(), "root", command);
+    return authz_status(a);
+}
+
+fn t_misspelled_deny_commands_denies() {
+    var good = "[[rules]]\nuser = \"deploy\"\ncommands = [\"/usr/bin/systemctl *\"]\ndeny_commands = [\"/usr/bin/systemctl stop sshd\"]\n";
+    var bad = "[[rules]]\nuser = \"deploy\"\ncommands = [\"/usr/bin/systemctl *\"]\ndeny_comands = [\"/usr/bin/systemctl stop sshd\"]\n";
+    assert_eq(_authz_one(good, "deploy", "/usr/bin/systemctl stop sshd"), AZ_DENIED,
+      "control: deny_commands spelled right denies");
+    assert_eq(_authz_one(good, "deploy", "/usr/bin/systemctl restart nginx"), AZ_ALLOWED,
+      "control: the same rule allows another command");
+    assert_eq(_authz_one(bad, "deploy", "/usr/bin/systemctl stop sshd"), AZ_DENIED,
+      "deny_comands must not turn the denied command into an allowed one");
+}
+
+fn t_misspelled_capabilities_denies() {
+    # Dropped, this rule has no capability list, which means full root.
+    var bad = "[[rules]]\nuser = \"web\"\ncommands = [\"/usr/bin/nginx\"]\ncapabilites = [\"CAP_NET_BIND_SERVICE\"]\n";
+    assert_eq(_authz_one(bad, "web", "/usr/bin/nginx"), AZ_DENIED,
+      "capabilites must not turn one capability into full root");
+}
+
+fn _assert_refused(src, reason) {
+    var p = _parse_src(src);
+    assert_nonnull(p, "a refused policy is still a policy");
+    assert_streq(policy_parse_error(p), reason, reason);
+    assert_eq(vec_len(policy_rules(p)), 0, "a refused policy keeps no rules");
+}
+
+fn t_parse_error_names_key_and_line() {
+    _assert_refused("# comment\n\n[[rules]]\nuser = \"a\"\ndeny_comands = [\"/bin/x\"]\n",
+      "line 5: unknown key 'deny_comands' in [[rules]]");
+    _assert_refused("[defaults]\ntimestamp_tll = 0\n",
+      "line 2: unknown key 'timestamp_tll' in [defaults]");
+    # A key that is known in the other section is unknown in this one.
+    _assert_refused("[defaults]\ncapabilities = []\n",
+      "line 2: unknown key 'capabilities' in [defaults]");
+    _assert_refused("[[rules]]\ninclude_dir = \"/x\"\n",
+      "line 2: unknown key 'include_dir' in [[rules]]");
+    # Keys are case-sensitive, and a quoted key is not unquoted.
+    _assert_refused("[[rules]]\nUser = \"a\"\n", "line 2: unknown key 'User' in [[rules]]");
+    # A multi-line array above the bad key does not shift the line number.
+    _assert_refused("[[rules]]\nuser = \"a\"\ncommands = [\n  \"/bin/x\",\n]\nrunas = \"root\"\n",
+      "line 6: unknown key 'runas' in [[rules]]");
+}
+
+fn t_parse_error_first_wins() {
+    _assert_refused("[[rules]]\nuzer = \"a\"\ncommandz = []\n",
+      "line 2: unknown key 'uzer' in [[rules]]");
+}
+
+fn t_parse_error_sections() {
+    # A dropped [[rule]] could have been the one that denies.
+    _assert_refused("[[rule]]\nuser = \"a\"\n", "line 1: unknown section [[rule]]");
+    _assert_refused("[[rules]]\nuser = \"a\"\n[default]\naudit_log = false\n",
+      "line 3: unknown section [default]");
+    _assert_refused("timestamp_ttl = 0\n[defaults]\n",
+      "line 1: key 'timestamp_ttl' is before the first section");
+}
+
+fn t_parse_error_text_is_printable() {
+    # ESC in a key must not reach a terminal, and a long one is cut.
+    _assert_refused("[[rules]]\n\x1b[2Jx = 1\n", "line 2: unknown key '?[2Jx' in [[rules]]");
+    _assert_refused("[[rules]]\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaabbb = 1\n",
+      "line 2: unknown key 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa...' in [[rules]]");
+}
+
+fn t_every_known_key_is_accepted() {
+    var d = "[defaults]\ntimestamp_ttl = 1\nrequire_auth = true\naudit_log = true\nenv_keep = []\nmax_command_len = 9\ninclude_dir = \"/x\"\nlog_session = true\nsession_log_dir = \"/x\"\nlog_input = true\nnss_groups = false\n";
+    var r = "[[rules]]\nuser = \"a\"\ngroup = \"g\"\nrun_as = \"root\"\ncommands = []\ndeny_commands = []\nrequire_auth = true\ndescription = \"x\"\ncapabilities = []\nlog_session = true\nselinux_context = \"x\"\napparmor_profile = \"x\"\nlog_input = true\n";
+    assert_eq(policy_parse_error(_parse_src(d)), 0, "every [defaults] key is known");
+    assert_eq(policy_parse_error(_parse_src(r)), 0, "every [[rules]] key is known");
+}
+
+fn t_comment_after_array_is_not_a_key() {
+    # `]# note = x`: the `#` right after the `]` used to be stepped over.
+    var p = _parse_src("[[rules]]\nuser = \"a\"\ncommands = [\"/bin/x\"]# note = x\nrequire_auth = false # y = z\n");
+    assert_eq(policy_parse_error(p), 0, "a comment holding `=` after an array is a comment");
+    var r = vec_get(policy_rules(p), 0);
+    assert_eq(vec_len(rule_commands(r)), 1, "the array before the comment is kept");
+    assert_eq(rule_require_auth(r), 0, "the key after the comment is read");
+    var crlf = _parse_src("[defaults]\r\nenv_keep = [\"A\"]\r\naudit_log = false\r\n");
+    assert_eq(policy_parse_error(crlf), 0, "CRLF line ends still parse");
+    assert_eq(def_audit_log(policy_defaults(crlf)), 0, "the key after a CRLF array is read");
+}
+
+fn t_lint_reports_parse_error() {
+    var warns = lint_policy(_parse_src("[[rules]]\nuser = \"a\"\ndeny_comands = []\n"));
+    assert_eq(vec_len(warns), 1, "a refused policy lints to its one reason");
+    var w = vec_get(warns, 0);
+    assert_eq(warn_severity(w), LINT_ERROR, "and it is an error, not a warning");
+    assert_streq(warn_message(w), "line 3: unknown key 'deny_comands' in [[rules]]", "lint names key and line");
+}
+
 fn main() {
     alloc_init();
 
@@ -414,6 +514,17 @@ fn main() {
     t_lsm_context_fields();
     t_parse_include_dir();
     t_nss_groups_default_and_parse();
+
+    test_group("unknown keys and sections");
+    t_misspelled_deny_commands_denies();
+    t_misspelled_capabilities_denies();
+    t_parse_error_names_key_and_line();
+    t_parse_error_first_wins();
+    t_parse_error_sections();
+    t_parse_error_text_is_printable();
+    t_every_known_key_is_accepted();
+    t_comment_after_array_is_not_a_key();
+    t_lint_reports_parse_error();
 
     test_group("check_authorization");
     t_authz_admin_full_access();

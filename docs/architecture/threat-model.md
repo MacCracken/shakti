@@ -268,6 +268,18 @@ gates apply to every `include_dir` fragment. See
 [dependency-watch.md](../development/dependency-watch.md) assumption
 S1 + S7.
 
+**A mistake in the file** (A5 without the hostility) is refused rather
+than skipped when it is an unknown key or section: a misspelled
+`deny_commands` or `capabilities` used to vanish and widen its rule. Wrongly
+typed values are not covered yet, for example `commands = "/bin/ls"`, which
+reads as an empty list and so as every command.
+
+**Disclosure through the error text.** The reason for a refusal quotes a
+name from the file, and any caller can point `-p` at any root-owned file. So
+`src/main.cyr` prints it only when the real uid is 0. It does not use
+`access(2)` on the path, which a swapped symlink would defeat. Tested with a
+setuid binary in `tests/integration/policy_load.sh`.
+
 ### T9 — TTY hijack / timestamp reuse (A2, A3)
 
 **Attack**: read another user's timestamp file; use their

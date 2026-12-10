@@ -5,7 +5,7 @@
 # which the sudoers schema relies on for `[defaults]`.
 #
 # Data model (heap-allocated with manual offsets, patra-style):
-#   Policy      { defaults: *Defaults; rules: *vec<*Rule> }
+#   Policy      { defaults: *Defaults; rules: *vec<*Rule>; error: cstr or 0 }
 #   Defaults    { timestamp_ttl; require_auth; audit_log;
 #                 env_keep: *vec<cstr>; max_command_len;
 #                 include_dir: cstr or 0 }
@@ -15,7 +15,7 @@
 
 # ── Struct offsets ────────────────────
 
-enum PolicyOff { PL_DEFAULTS = 0; PL_RULES = 8; PL_SZ = 16; }
+enum PolicyOff { PL_DEFAULTS = 0; PL_RULES = 8; PL_ERROR = 16; PL_SZ = 24; }
 
 enum DefOff {
     DEF_TTL = 0;
@@ -66,11 +66,30 @@ fn policy_new() {
     var p = alloc(PL_SZ);
     store64(p + PL_DEFAULTS, defaults_new());
     store64(p + PL_RULES, vec_new());
+    store64(p + PL_ERROR, 0);
     return p;
 }
 
 fn policy_defaults(p) { return load64(p + PL_DEFAULTS); }
 fn policy_rules(p) { return load64(p + PL_RULES); }
+
+# Why this policy was refused, as a cstr ("line 12: unknown key 'x' in
+# [[rules]]"), or 0 if it is usable. A refused policy has no rules and
+# check_authorization denies everything under it.
+#
+# ⚠ The text quotes the file. shakti is setuid root and takes `-p PATH`
+# from any caller, so showing it to someone who may not read the file
+# would leak a line of any root-owned file. src/main.cyr prints it only
+# when the real uid is 0; a library consumer must do the same.
+fn policy_parse_error(p) { return load64(p + PL_ERROR); }
+
+# Refuse `p`: keep the first reason and drop every rule, so that nothing
+# half-loaded is left for a caller that does not look at the error.
+fn _shk_policy_refuse(p, reason) {
+    if (load64(p + PL_ERROR) == 0) { store64(p + PL_ERROR, reason); }
+    store64(p + PL_RULES, vec_new());
+    return 0;
+}
 
 fn defaults_new() {
     var d = alloc(DEF_SZ);
@@ -327,7 +346,8 @@ fn _shk_parse_str_array(s) {
     return v;
 }
 
-# Apply a `key = value` pair to a defaults struct.
+# Apply a `key = value` pair to a defaults struct. Returns 0, or -1 if
+# the key is not one shakti knows.
 fn _shk_def_set(d, key, raw_val) {
     if (streq(key, "timestamp_ttl") == 1) {
         var v = _shk_parse_int(raw_val);
@@ -379,10 +399,11 @@ fn _shk_def_set(d, key, raw_val) {
         if (bn >= 0) { store64(d + DEF_NSS_GROUPS, bn); }
         return 0;
     }
-    return 0;
+    return 0 - 1;
 }
 
-# Apply a `key = value` pair to a rule struct.
+# Apply a `key = value` pair to a rule struct. Returns 0, or -1 if the
+# key is not one shakti knows.
 fn _shk_rule_set(r, key, raw_val) {
     if (streq(key, "user") == 1) {
         store64(r + RU_USER, _shk_unquote(raw_val));
@@ -439,7 +460,7 @@ fn _shk_rule_set(r, key, raw_val) {
         if (bi >= 0) { store64(r + RU_LOG_INPUT, bi); }
         return 0;
     }
-    return 0;
+    return 0 - 1;
 }
 
 # Section identity during parsing
@@ -447,11 +468,65 @@ var _SEC_NONE = 0;
 var _SEC_DEFAULTS = 1;
 var _SEC_RULE = 2;
 
+# How much of an unknown name an error message quotes.
+var _SHK_ERR_NAME_MAX = 64;
+
+# Append `s` to a builder for display: at most _SHK_ERR_NAME_MAX bytes,
+# with `?` for anything outside printable ASCII, so a policy file cannot
+# send control sequences to the terminal that reads the message.
+fn _shk_err_add_name(sb, s) {
+    var i = 0;
+    while (i < _SHK_ERR_NAME_MAX) {
+        var c = load8(s + i);
+        if (c == 0) { return 0; }
+        if (c < 32 || c > 126) { c = 63; }
+        str_builder_add_byte(sb, c);
+        i = i + 1;
+    }
+    if (load8(s + i) != 0) { str_builder_add_cstr(sb, "..."); }
+    return 0;
+}
+
+# Refuse `pol` with "line N: <before><name><after>". N is the line that
+# holds buf[pos], counted only here, so a valid policy pays nothing.
+fn _shk_parse_refuse(pol, buf, pos, before, name, after) {
+    var line = 1;
+    var i = 0;
+    while (i < pos) {
+        if (load8(buf + i) == 10) { line = line + 1; }
+        i = i + 1;
+    }
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "line ");
+    str_builder_add_int(sb, line);
+    str_builder_add_cstr(sb, ": ");
+    str_builder_add_cstr(sb, before);
+    _shk_err_add_name(sb, name);
+    str_builder_add_cstr(sb, after);
+    return _shk_policy_refuse(pol, str_data(str_builder_build(sb)));
+}
+
+# "PATH: reason" — which file of a policy and its fragments is at fault.
+fn _shk_reason_in(path, reason) {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, path);
+    str_builder_add_cstr(sb, ": ");
+    str_builder_add_cstr(sb, reason);
+    return str_data(str_builder_build(sb));
+}
+
 # parse_policy: tokenise buf (cstr + len) into a Policy.
 # Section headers recognised: [defaults] and [[rules]].
 # Array values (`[...]`) may span multiple lines if written without newlines
 # inside the brackets; if the raw policy wraps arrays across lines, the
 # caller must flatten first. Sudoers policy in practice is single-line.
+#
+# Always returns a policy. An unknown key, a key before the first section,
+# or an unknown section refuses it: parsing stops there, the rules are
+# dropped, and policy_parse_error says where. They used to be skipped, so
+# `deny_comands` lost a deny list and `capabilites` ran a command as full
+# root. Dropping a whole `[[rule]]` is no safer: rules are first-match, so
+# losing one that denies lets a later one allow.
 fn parse_policy(buf, buflen) {
     var pol = policy_new();
     var def = policy_defaults(pol);
@@ -509,8 +584,12 @@ fn parse_policy(buf, buflen) {
                 cur_rule = rule_new();
                 vec_push(rules, cur_rule);
             } else {
-                section = _SEC_NONE;
-                cur_rule = 0;
+                if (is_array == 1) {
+                    _shk_parse_refuse(pol, buf, pos, "unknown section [[", name, "]]");
+                } else {
+                    _shk_parse_refuse(pol, buf, pos, "unknown section [", name, "]");
+                }
+                return pol;
             }
             pos = lend;
             if (pos < buflen) { pos = pos + 1; }
@@ -595,21 +674,44 @@ fn parse_policy(buf, buflen) {
                     value = _shk_copy_trim(buf, eq + 1, vend - (eq + 1));
                 }
 
-                if (section == _SEC_DEFAULTS) { _shk_def_set(def, key, value); }
-                elif (section == _SEC_RULE) {
-                    if (cur_rule != 0) { _shk_rule_set(cur_rule, key, value); }
+                if (section == _SEC_DEFAULTS) {
+                    if (_shk_def_set(def, key, value) != 0) {
+                        _shk_parse_refuse(pol, buf, pos, "unknown key '", key, "' in [defaults]");
+                        return pol;
+                    }
+                } elif (section == _SEC_RULE) {
+                    if (_shk_rule_set(cur_rule, key, value) != 0) {
+                        _shk_parse_refuse(pol, buf, pos, "unknown key '", key, "' in [[rules]]");
+                        return pol;
+                    }
+                } else {
+                    _shk_parse_refuse(pol, buf, pos, "key '", key, "' is before the first section");
+                    return pol;
                 }
             }
+            # An array ends at its `]`, not at a newline. Step over a newline
+            # only: stepping over the `#` of `]# note = x` would read the
+            # comment as a key.
             pos = lend2;
-            if (pos < buflen) { pos = pos + 1; }
+            if (pos < buflen) { if (load8(buf + pos) == 10) { pos = pos + 1; } }
         }
     }
     return pol;
 }
 
 # Load policy TOML from a path. Performs security checks (root-owned,
-# not world-writable) before reading.
+# not world-writable) before reading. Returns 0 if the file, or any
+# fragment it includes, is refused.
 fn load_policy(path) {
+    var reason = alloc(8);
+    return load_policy_reason(path, reason);
+}
+
+# load_policy, storing at *out_reason why the contents were refused
+# ("PATH: line N: …"), or 0 when there is nothing more to say (a missing
+# file, a wrong owner). ⚠ See policy_parse_error: the text quotes the file.
+fn load_policy_reason(path, out_reason) {
+    store64(out_reason, 0);
     var stbuf = alloc(STAT_BUFSZ);
     var r = syscall(SYS_STAT, path, stbuf);
     if (r < 0) { return 0; }
@@ -626,14 +728,24 @@ fn load_policy(path) {
     if (n <= 0) { return 0; }
 
     var pol = parse_policy(buf, n);
+    if (policy_parse_error(pol) != 0) {
+        store64(out_reason, _shk_reason_in(path, policy_parse_error(pol)));
+        return 0;
+    }
 
     # Load fragments from include_dir, if any and not world-writable.
     var inc = def_include_dir(policy_defaults(pol));
     if (inc != 0) { _shk_load_fragments(pol, inc); }
+    if (policy_parse_error(pol) != 0) {
+        store64(out_reason, policy_parse_error(pol));
+        return 0;
+    }
     return pol;
 }
 
-# Append rules from every *.toml in include_dir (lexicographic order).
+# Append rules from every *.toml in include_dir (lexicographic order). A
+# fragment that does not parse refuses the whole policy, not just itself:
+# the rule it loses may be the one that denies.
 fn _shk_load_fragments(policy, dir_cstr) {
     var dstat = alloc(STAT_BUFSZ);
     var r = syscall(SYS_STAT, dir_cstr, dstat);
@@ -668,6 +780,11 @@ fn _shk_load_fragments(policy, dir_cstr) {
                         var n2 = file_read_all(fpath, buf2, cap2);
                         if (n2 > 0) {
                             var frag = parse_policy(buf2, n2);
+                            var ferr = policy_parse_error(frag);
+                            if (ferr != 0) {
+                                _shk_policy_refuse(policy, _shk_reason_in(fpath, ferr));
+                                return 0;
+                            }
                             var frules = policy_rules(frag);
                             var fi = 0;
                             while (fi < vec_len(frules)) {
@@ -727,6 +844,9 @@ fn str_compare_lex(a, b) {
 #   Denied  → status=AZ_DENIED, aux = cstr reason
 #   Allowed → status=AZ_ALLOWED, aux = require_auth (0 or 1)
 fn check_authorization(policy, caller, groups, target, command) {
+    if (policy_parse_error(policy) != 0) {
+        return authz_new(AZ_DENIED, "policy file is invalid");
+    }
     var rules = policy_rules(policy);
     var n = vec_len(rules);
     var i = 0;
@@ -832,6 +952,10 @@ fn warn_message(w) { return load64(w + WN_MSG); }
 
 fn lint_policy(policy) {
     var out = vec_new();
+    if (policy_parse_error(policy) != 0) {
+        vec_push(out, _warn_new(LINT_ERROR, 0 - 1, policy_parse_error(policy)));
+        return out;
+    }
     var defaults = policy_defaults(policy);
     var rules = policy_rules(policy);
     var n = vec_len(rules);

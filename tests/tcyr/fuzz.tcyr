@@ -104,7 +104,7 @@ fn _fuzz_cstr_has(s, c) {
 # ── parse_policy: crash-free ────────────────────
 # Invariants:
 #   - parse_policy(buf, buflen) returns a non-null policy pointer
-#     for any input (it's tolerant: malformed lines are skipped).
+#     for any input.
 #   - Rules vec is always a valid vec (vec_len >= 0).
 
 fn fuzz_parse_policy() {
@@ -121,6 +121,39 @@ fn fuzz_parse_policy() {
         assert_gte(vec_len(rules), 0, "parse_policy: negative rules count");
         iter = iter + 1;
     }
+    return 0;
+}
+
+# ── parse_policy: a refused policy authorizes nothing ────────────────────
+# Random bytes alone never make a rule, so each input is a rule that allows
+# everyone everything, then random bytes. Whatever those bytes are, either
+# the policy parses or it denies. The count at the end proves that the
+# refused case was really reached.
+
+fn fuzz_refused_policy_denies() {
+    var head = "[[rules]]\nuser = \"*\"\ncommands = []\n";
+    var hn = strlen(head);
+    var refused = 0;
+    var leaked = 0;
+    var iter = 0;
+    while (iter < FUZZ_ITERS) {
+        var tail = _fuzz_cstr_adversarial(512);
+        var tn = strlen(tail);
+        var buf = alloc(hn + tn + 1);
+        memcpy(buf, head, hn);
+        memcpy(buf + hn, tail, tn);
+        store8(buf + hn + tn, 0);
+        var p = parse_policy(buf, hn + tn);
+        if (policy_parse_error(p) != 0) {
+            refused = refused + 1;
+            var az = check_authorization(p, "x", vec_new(), "root", "/bin/sh");
+            if (authz_status(az) != AZ_DENIED) { leaked = leaked + 1; }
+            if (vec_len(policy_rules(p)) != 0) { leaked = leaked + 1; }
+        }
+        iter = iter + 1;
+    }
+    assert_eq(leaked, 0, "parse_policy: a refused policy still authorizes");
+    assert_gt(refused, 0, "parse_policy: no input was refused, so nothing was tested");
     return 0;
 }
 
@@ -207,6 +240,7 @@ fn main() {
     _fuzz_seed(0x1234567890ABCDEF);
     test_group("fuzz: parse_policy");
     fuzz_parse_policy();
+    fuzz_refused_policy_denies();
 
     _fuzz_seed(0xCAFEBABEDEADBEEF);
     test_group("fuzz: validate_command");

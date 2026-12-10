@@ -82,6 +82,12 @@ fn handle_request(user, command_argv) {
 }
 ```
 
+`load_policy` returns 0 for a file it refuses. `parse_policy` always returns
+a policy; if it has an unknown key or section, `policy_parse_error` says where,
+the policy has no rules, and `check_authorization` denies everything under it.
+`load_policy_reason` gives the same text with the file's path. ⚠ That text
+quotes the file, so show it only to someone who may read the file.
+
 A working end-to-end example lives at
 `tests/integration/consumer_probe.cyr` — that probe is built and run
 as part of shakti's integration test suite, so it's always in sync
@@ -152,7 +158,7 @@ human-readable strings.
 | Validation | `validate_username(s)`, `validate_command(argv, max_len)`, `command_matches(cmd, pattern)`, `resolve_command(cmd, out, out_cap)` |
 | Env sanitisation | `is_unsafe_env(name)`, `is_safe_env(name)`, `sanitize_environment(env_keep, caller_user, caller_uid, caller_gid, target_user, target_home, target_shell)` |
 | Identity | `identity_lookup_uid`, `identity_lookup_user`, `identity_lookup_groups`, `identity_lookup_gids` |
-| Policy | `parse_policy(buf, buflen)`, `load_policy(path)`, `check_authorization(policy, caller, groups, target, command)`, `lint_policy(policy)` |
+| Policy | `parse_policy(buf, buflen)`, `policy_parse_error(policy)`, `load_policy(path)`, `load_policy_reason(path, out_reason)`, `check_authorization(policy, caller, groups, target, command)`, `lint_policy(policy)` |
 | Timestamp | `check_timestamp(user, ttl_secs)`, `update_timestamp(user)`, `invalidate_timestamp(user)` |
 | Audit | `audit_log(action, caller, target, cmd, ok, reason)` |
 | Auth | `authenticate(username, password)` — falls back to `/usr/bin/su`; real PAM blocked on cyrius NSS bootstrap |

@@ -626,9 +626,20 @@ fn shk_run() {
     }
 
     # Load policy
-    var policy = load_policy(load64(cli + CLI_POLICY));
+    var why = alloc(8);
+    var policy = load_policy_reason(load64(cli + CLI_POLICY), why);
     if (policy == 0) {
-        _write_line(2, "shakti: failed to load policy\n");
+        # The reason quotes a line of the file, and any caller can name any
+        # file with -p. Show it to root only, by REAL uid, as we are setuid.
+        # Not access(2) on the path: a swapped symlink would pass the check
+        # for one file and show a line of another.
+        if (caller_uid == 0 && load64(why) != 0) {
+            file_write(2, "shakti: failed to load policy: ", 31);
+            file_write(2, load64(why), strlen(load64(why)));
+            file_write(2, "\n", 1);
+        } else {
+            _write_line(2, "shakti: failed to load policy\n");
+        }
         return 1;
     }
 

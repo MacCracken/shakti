@@ -4,9 +4,10 @@
 # Covers CLI paths where no policy load is attempted:
 #   --version, --help, no args, unknown option.
 #
-# Paths that require a root-owned policy file (--list, --check,
-# --invalidate, and the main exec flow) are not exercised here — they
-# need a CI runner with sudo or fakeroot. Tracked on the roadmap.
+# Paths that require a root-owned policy file: --list and --check are
+# covered by policy_load.sh, in a user namespace. --invalidate and the main
+# exec flow are not exercised here — they need a CI runner with sudo or
+# fakeroot. Tracked on the roadmap.
 #
 # Exit codes:
 #   0 — all assertions passed
@@ -159,6 +160,16 @@ if sh "$SCRIPT_DIR/lsm_ctx.sh"; then
 else
     FAIL=$((FAIL + 1))
     echo "FAIL: lsm_ctx.sh reported an LSM exec-context failure"
+fi
+
+# ── refused policies ──────────────────────────
+# Delegated to policy_load.sh: unknown keys and sections through the real
+# binary, fragments included, and who is shown the reason.
+if sh "$SCRIPT_DIR/policy_load.sh" "$BIN"; then
+    PASS=$((PASS + 1))
+else
+    FAIL=$((FAIL + 1))
+    echo "FAIL: policy_load.sh reported a policy-loading failure"
 fi
 
 echo

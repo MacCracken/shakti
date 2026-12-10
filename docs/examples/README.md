@@ -79,6 +79,9 @@ Still **not supported** by shakti's local parser:
   minimal — shakti's sudoers schema uses scalar strings / ints /
   bools, `[defaults]` + `[[rules]]` sections, and string arrays.
 
+An unknown key or section refuses the whole policy, fragments included.
+Keys are case-sensitive and are written without quotes.
+
 Inline comments (`# text`) on scalar key-value lines are stripped
 up to `\n`. Mixed `"`/`'` string quoting works.
 
@@ -106,6 +109,14 @@ The `--check` flag runs `lint_policy` over the configured policy
   corresponding allow entry would ever let the command through);
   `timestamp_ttl = 0` with `require_auth = true` (prompts every
   invocation — intentional or oversight?).
+
+If the policy or a fragment has an unknown key or section, there is nothing
+to lint. Run as root, `-c` then names the place and exits 1:
+
+```
+$ sudo shakti -c
+shakti: failed to load policy: /etc/agnos/sudoers.d/10-deploy.toml: line 14: unknown key 'deny_comands' in [[rules]]
+```
 
 Example output:
 
