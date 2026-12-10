@@ -66,18 +66,15 @@ fn t_multiline_array_empty() {
 }
 
 # ── _shk_parse_int overflow guard (H-2) ────────────────────
-# A timestamp_ttl value past UINT_MAX used to wrap silently. Fixed
-# defensively; the parse rejects overflow and the default TTL stays
-# applied.
+# A timestamp_ttl past UINT_MAX used to wrap, then (0.2.x) to be dropped
+# and leave the default in place. It is a value shakti cannot read, so it
+# refuses the policy like any other.
 
-fn t_timestamp_ttl_overflow_rejected() {
-    # 99999999999999999999 parses to -1 (overflow); _shk_def_set's
-    # `if (v >= 0)` guard then leaves the TTL at its default.
-    var s = "[defaults]\ntimestamp_ttl = 99999999999999999999\n";
-    var p = _parse_src(s);
-    # Default TTL is DEFAULT_TIMESTAMP_TTL_SECS = 300.
-    assert_eq(def_ttl(policy_defaults(p)), 300,
-      "overflow-wrapping TTL rejected, default preserved");
+fn t_timestamp_ttl_overflow_refused() {
+    _assert_refused("[defaults]\ntimestamp_ttl = 99999999999999999999\n",
+      "line 2: 'timestamp_ttl' needs a whole number, 0 to 4294967295");
+    assert_eq(def_ttl(policy_defaults(_parse_src("[defaults]\ntimestamp_ttl = 4294967295\n"))), 4294967295,
+      "the largest value still loads");
 }
 
 fn t_multiline_array_with_deny() {
@@ -424,6 +421,7 @@ fn t_misspelled_capabilities_denies() {
 fn _assert_refused(src, reason) {
     var p = _parse_src(src);
     assert_nonnull(p, "a refused policy is still a policy");
+    if (policy_parse_error(p) == 0) { assert_eq(1, 0, reason); return 0; }
     assert_streq(policy_parse_error(p), reason, reason);
     assert_eq(vec_len(policy_rules(p)), 0, "a refused policy keeps no rules");
 }
@@ -483,6 +481,10 @@ fn t_comment_after_array_is_not_a_key() {
     var crlf = _parse_src("[defaults]\r\nenv_keep = [\"A\"]\r\naudit_log = false\r\n");
     assert_eq(policy_parse_error(crlf), 0, "CRLF line ends still parse");
     assert_eq(def_audit_log(policy_defaults(crlf)), 0, "the key after a CRLF array is read");
+    # A stray CR at the start of a line used to hide the whole line.
+    var cr = _parse_src("[[rules]]\nuser = \"a\"\n\rdeny_commands = [\"/bin/sh\"]\n\r\n");
+    assert_eq(policy_parse_error(cr), 0, "a CR at the start of a line is whitespace");
+    assert_eq(vec_len(rule_deny_commands(vec_get(policy_rules(cr), 0))), 1, "and the line is read");
 }
 
 fn t_lint_reports_parse_error() {
@@ -491,6 +493,118 @@ fn t_lint_reports_parse_error() {
     var w = vec_get(warns, 0);
     assert_eq(warn_severity(w), LINT_ERROR, "and it is an error, not a warning");
     assert_streq(warn_message(w), "line 3: unknown key 'deny_comands' in [[rules]]", "lint names key and line");
+}
+
+# ── Values and lines that cannot be read refuse the policy ────────────────────
+# Each of these used to load as something wider than the file says: a list
+# without its brackets read as an empty list, which for `commands` means
+# every command and for `capabilities` means full root.
+
+fn t_value_list_without_brackets() {
+    _assert_refused("[[rules]]\nuser = \"a\"\ncommands = \"/bin/ls\"\n",
+      "line 3: 'commands' needs a list, as in [\"a\", \"b\"]");
+    _assert_refused("[[rules]]\nuser = \"a\"\ndeny_commands = \"/bin/sh\"\n",
+      "line 3: 'deny_commands' needs a list, as in [\"a\", \"b\"]");
+    _assert_refused("[[rules]]\nuser = \"a\"\ncapabilities = \"CAP_KILL\"\n",
+      "line 3: 'capabilities' needs a list, as in [\"a\", \"b\"]");
+    _assert_refused("[defaults]\nenv_keep = EDITOR\n",
+      "line 2: 'env_keep' needs a list, as in [\"a\", \"b\"]");
+}
+
+fn t_value_list_where_a_string_belongs() {
+    # The rule would match nobody, so a later rule could allow what it denies.
+    _assert_refused("[[rules]]\nuser = [\"a\"]\n", "line 2: 'user' needs a string, as in \"a\"");
+    _assert_refused("[[rules]]\ngroup = [\"wheel\"]\n", "line 2: 'group' needs a string, as in \"a\"");
+    _assert_refused("[[rules]]\nrun_as = []\n", "line 2: 'run_as' needs a string, as in \"a\"");
+    _assert_refused("[defaults]\ninclude_dir = [\"/x\"]\n",
+      "line 2: 'include_dir' needs a path that starts with /");
+}
+
+fn t_include_dir_must_be_absolute() {
+    # Relative, it would be looked up from the caller's working directory,
+    # and the caller would choose which fragments load.
+    _assert_refused("[defaults]\ninclude_dir = \"sudoers.d\"\n",
+      "line 2: 'include_dir' needs a path that starts with /");
+    _assert_refused("[defaults]\ninclude_dir = \"../agnos/sudoers.d\"\n",
+      "line 2: 'include_dir' needs a path that starts with /");
+    _assert_refused("[defaults]\ninclude_dir = \"\"\n",
+      "line 2: 'include_dir' needs a path that starts with /");
+}
+
+fn t_value_bool_and_int() {
+    _assert_refused("[[rules]]\nlog_session = yes\n", "line 2: 'log_session' needs true or false");
+    _assert_refused("[[rules]]\nrequire_auth = \"true\"\n", "line 2: 'require_auth' needs true or false");
+    _assert_refused("[defaults]\naudit_log = 1\n", "line 2: 'audit_log' needs true or false");
+    _assert_refused("[defaults]\nnss_groups = [\"true\"]\n", "line 2: 'nss_groups' needs true or false");
+    _assert_refused("[defaults]\ntimestamp_ttl = 5m\n",
+      "line 2: 'timestamp_ttl' needs a whole number, 0 to 4294967295");
+    _assert_refused("[defaults]\nmax_command_len = -1\n",
+      "line 2: 'max_command_len' needs a whole number, 0 to 4294967295");
+    _assert_refused("[defaults]\ntimestamp_ttl = \"300\"\n",
+      "line 2: 'timestamp_ttl' needs a whole number, 0 to 4294967295");
+}
+
+fn t_value_missing_or_unclosed() {
+    _assert_refused("[[rules]]\nuser =\ncommands = []\n", "line 2: 'user' has no value");
+    _assert_refused("[[rules]]\nuser = # nobody\n", "line 2: 'user' has no value");
+    _assert_refused("[[rules]]\nuser = \"a\ncommands = []\n", "line 2: 'user' has a string that is not closed");
+    _assert_refused("[[rules]]\nuser = a\"\n", "line 2: 'user' has a quote in the wrong place");
+    _assert_refused("[[rules]]\ncommands = [\"/bin/ls]\nuser = \"a\"\n",
+      "line 2: 'commands' has a string that is not closed");
+    # The unclosed list used to swallow the deny list and allow what it names.
+    _assert_refused("[[rules]]\nuser = \"a\"\ncommands = [\"/bin/ls\"\ndeny_commands = [\"/bin/sh\"]\n",
+      "line 4: 'commands' has a list that is not closed, or that holds something other than quoted strings");
+    _assert_refused("[[rules]]\nuser = \"a\"\ncommands = [\"/bin/ls\",\n",
+      "line 3: 'commands' has a list that is not closed, or that holds something other than quoted strings");
+    _assert_refused("[[rules]]\ncommands = [\n  \"/bin/ls\",\n  /bin/cat,\n]\n",
+      "line 4: 'commands' has a list that is not closed, or that holds something other than quoted strings");
+}
+
+fn t_line_without_equals() {
+    _assert_refused("[[rules]]\nuser = \"a\"\ndeny_commands [\"/bin/sh\"]\n",
+      "line 3: not a section, a comment or a 'key = value' line");
+    _assert_refused("[[rules]]\nuser = \"a\"\n]\n",
+      "line 3: not a section, a comment or a 'key = value' line");
+}
+
+fn t_text_after_a_value_or_header() {
+    _assert_refused("[[rules]]\nuser = \"a\" \"b\"\n", "line 2: unexpected text after the value of 'user'");
+    _assert_refused("[[rules]]\ncommands = [] deny_commands = [\"/bin/sh\"]\n",
+      "line 2: unexpected text after the value of 'commands'");
+    _assert_refused("[[rules]] deny_commands = [\"/bin/sh\"]\nuser = \"a\"\n",
+      "line 1: unexpected text after the section [[rules]]");
+}
+
+fn t_comments_inside_a_list() {
+    # A commented-out command used to stay allowed.
+    var src = "[[rules]]\nuser = \"a\"\ncommands = [\n  \"/bin/ls\", # don't \"list\n  # \"/bin/sh\",\n  \"/bin/cat\"  # ] = x\n] # end\ndeny_commands = [\"/bin/cat\"]\n";
+    var p = _parse_src(src);
+    assert_eq(policy_parse_error(p), 0, "comments inside a list parse");
+    var cmds = rule_commands(vec_get(policy_rules(p), 0));
+    assert_eq(vec_len(cmds), 2, "only the two live entries are read");
+    assert_streq(vec_get(cmds, 0), "/bin/ls", "entry before a comment");
+    assert_streq(vec_get(cmds, 1), "/bin/cat", "entry after a commented-out one");
+    assert_eq(_authz_one(src, "a", "/bin/sh"), AZ_DENIED, "a commented-out command is not allowed");
+    assert_eq(_authz_one(src, "a", "/bin/cat"), AZ_DENIED, "the deny list after it is read");
+    assert_eq(_authz_one(src, "a", "/bin/ls"), AZ_ALLOWED, "control: a live entry is allowed");
+}
+
+fn t_value_forms_that_still_load() {
+    # Not all valid TOML, but each reads as what it says and loaded before.
+    var p = _parse_src("[defaults]\ntimestamp_ttl=60#x\nrequire_auth = False\n[[rules]\nuser = alice # bare\nrun_as = 'root'  # single\ndescription = 'it has a # and a \" in it'\ncommands = ['/bin/a]', \"/bin/b'c\" \"/bin/d\"]\n  [ rules ]  # next\ngroup = \"\"");
+    assert_eq(policy_parse_error(p), 0, "all of these forms load");
+    assert_eq(def_ttl(policy_defaults(p)), 60, "a number against a comment");
+    assert_eq(def_require_auth(policy_defaults(p)), 0, "False");
+    assert_eq(vec_len(policy_rules(p)), 2, "two rules");
+    var r = vec_get(policy_rules(p), 0);
+    assert_streq(rule_user(r), "alice", "an unquoted name, without its comment");
+    assert_streq(rule_run_as(r), "root", "a single-quoted string");
+    assert_streq(rule_description(r), "it has a # and a \" in it", "a # inside quotes is text");
+    assert_eq(vec_len(rule_commands(r)), 3, "a ] inside quotes does not end the list");
+    assert_streq(vec_get(rule_commands(r), 0), "/bin/a]", "first entry");
+    assert_streq(vec_get(rule_commands(r), 1), "/bin/b'c", "second entry");
+    assert_streq(vec_get(rule_commands(r), 2), "/bin/d", "entry after a missing comma");
+    assert_streq(rule_group(vec_get(policy_rules(p), 1)), "", "an empty string, and no newline at the end");
 }
 
 fn main() {
@@ -502,7 +616,7 @@ fn main() {
     t_multiline_array_parses();
     t_multiline_array_empty();
     t_multiline_array_with_deny();
-    t_timestamp_ttl_overflow_rejected();
+    t_timestamp_ttl_overflow_refused();
     t_parse_minimal_rule();
     t_parse_empty();
     t_capabilities_absent_is_empty();
@@ -525,6 +639,17 @@ fn main() {
     t_every_known_key_is_accepted();
     t_comment_after_array_is_not_a_key();
     t_lint_reports_parse_error();
+
+    test_group("values and lines that cannot be read");
+    t_value_list_without_brackets();
+    t_value_list_where_a_string_belongs();
+    t_include_dir_must_be_absolute();
+    t_value_bool_and_int();
+    t_value_missing_or_unclosed();
+    t_line_without_equals();
+    t_text_after_a_value_or_header();
+    t_comments_inside_a_list();
+    t_value_forms_that_still_load();
 
     test_group("check_authorization");
     t_authz_admin_full_access();

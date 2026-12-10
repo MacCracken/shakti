@@ -7,29 +7,70 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.4] - 2026-12-10
+
+Security release. Until now any user could choose the policy that shakti runs commands under, and a slip in
+the policy file could allow more than it said. Both are closed.
+
 ### Breaking
 
-- **A policy with an unknown key or section is refused.** Through 0.7.3 it loaded and the part shakti
-  did not know was dropped. Such a file now authorizes nothing, for anyone, and the same error in one
-  `include_dir` fragment refuses the whole policy. **Before upgrading**, keep a root shell open. After
-  installing, run `shakti -c` as root. It names the file, the line and the key:
+- **`-p` / `--policy` is for root only.** A caller whose real uid is not 0 is refused with exit 1, in every
+  mode (`-c`, `-l` and `-k` included) and for every path, the default one included. shakti does not fall back
+  to the installed policy. Without `-p` nothing changes for other users. A script that runs
+  `shakti -c -p FILE` as an ordinary user has to run it as root.
+- **`include_dir` must be an absolute path.** A relative one refuses the policy.
+- **A policy shakti cannot fully read is refused.** Through 0.7.3 it loaded, and the part shakti did not
+  understand was dropped or read as empty. Such a file now authorizes nothing, for anyone, and the same
+  error in one `include_dir` fragment refuses the whole policy. **Before upgrading**, keep a root shell
+  open. After installing, run `shakti -c` as root. It names the file, the line and the problem:
 
   ```
   shakti: failed to load policy: /etc/agnos/sudoers.toml: line 14: unknown key 'deny_comands' in [[rules]]
+  shakti: failed to load policy: /etc/agnos/sudoers.toml: line 9: 'commands' needs a list, as in ["a", "b"]
   ```
 
-  Refused: a key that is not known in its section, a key before the first section, and a section other
-  than `[defaults]` and `[[rules]]`. Keys are case-sensitive and are written without quotes. Every
-  shipped example loads unchanged.
+  What refuses a file:
+  - a key that is not known in its section, a key before the first section, or a section other than
+    `[defaults]` and `[[rules]]`. Keys are case-sensitive and are written without quotes;
+  - a value of the wrong type: a string where a list belongs, a list where a string belongs, anything but
+    `true` or `false` for a switch (`yes`, `1` and `"true"` included), anything but digits for a number, or
+    a number past 4294967295;
+  - a string or a list that is not closed, a list holding anything but quoted strings, or a key with no
+    value;
+  - a line that is not a section, a comment or `key = value`, or text left over after a value or a section;
+  - a relative `include_dir`;
+  - a file of 256 KiB or more, which used to be read in part.
+
+  Still accepted: names without quotes (`user = alice`), single quotes, `True` and `False`, a missing comma
+  between list entries. Every shipped example loads unchanged.
 
 ### Security
 
-- **A misspelled restriction no longer widens a rule.** `deny_comands = [...]` lost the deny list, so the
-  command it named ran. `capabilites = [...]` lost the capability list, and a rule with none runs its
-  command as full root. A misspelled `[[rule]]` lost the whole rule, and since rules are first-match, a
-  later one could then allow what it denied. `shakti -c` reported none of these.
-- **The reason is shown to root only.** It quotes the file, shakti is setuid root, and any caller can name
-  any file with `-p`. A caller whose real uid is not 0 still gets only `failed to load policy`.
+- **Any user could choose the policy.** shakti is setuid root and took `-p PATH` from anyone. It checked that
+  root owned the file and that it was not world-writable, not that root meant it as a policy. With an old
+  backup, a staged copy or an installed example whose rules suited them, a user ran commands as root, without a
+  password if the rule said so. 0.7.3 and earlier are affected.
+- **A relative `include_dir` let the caller choose the fragments.** It was looked up from the caller's working
+  directory. Nothing else lets a caller steer the policy: the default path is a constant, and no environment
+  variable is read for it.
+- **A slip in the policy no longer widens a rule.** Each of these authorized more than the file said, and
+  `shakti -c` reported none of them:
+  - `deny_comands = [...]` lost the deny list. `capabilites = [...]` lost the capability list, and a rule
+    with none runs its command as full root. A misspelled `[[rule]]` lost the whole rule, and since rules
+    are first-match, a later one could then allow what it denied;
+  - `commands = "/bin/ls"`, without brackets, read as an empty list, which means every command.
+    `capabilities = "CAP_KILL"` meant full root, and `deny_commands = "/bin/sh"` denied nothing;
+  - `deny_commands ["/bin/sh"]`, without the `=`, was skipped;
+  - a `commands` list that was never closed swallowed the `deny_commands` line after it, and the denied
+    command became an allowed one.
+
+  A test now changes every byte outside the quoted strings of a rule to every other value, `#` excepted
+  (19,125 policies), and checks that none allows more. Against 0.7.3's parser it fails 10,161 times.
+- **A command commented out inside a list is no longer allowed.** The text of a `#` comment between `[` and
+  `]` was searched for strings, so `# "/bin/sh",` still granted `/bin/sh`. Comments inside a list are now
+  comments. ⚠ Look for commented-out entries in your policy: they have been live.
+- **The reason for a refusal is shown to root only.** It quotes the policy, which the caller may not be able to
+  read. A caller whose real uid is not 0 still gets only `failed to load policy`.
 
 ### Added
 
@@ -38,19 +79,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refused one has no rules, `check_authorization` denies everything under it, and `lint_policy` reports
   the reason as an error.
 - `tests/integration/policy_load.sh`, run by `cli.sh`. It drives the real binary on root-owned files in a
-  user namespace: fragments, `-c`, `-l`, and a setuid copy run by another uid on a file only root can
-  read. Each part is skipped where the host cannot do it.
+  user namespace: fragments, `-c`, `-l`, and a setuid copy run by uid 1 with an `/etc` of its own, with and
+  without `-p`. Each part is skipped where the host cannot do it.
+- [ADR-012](docs/adr/012-agnos-backend.md) (Proposed), the design for an agnos backend, and its steps in the
+  roadmap's 0.8.x section. No code yet.
 
 ### Performance
 
-- The checks cost about 4% on `parse_policy` (10.3 → 10.7 µs) and 2 to 3% on `check_authorization` (211 → 216 ns
-  for an allowed admin, 793 → 811 ns for a denial). Each is the best of three `core.bcyr` runs before and
-  after, on one machine.
+- `parse_policy` is about 12% faster (10.3 → 9.1 µs): a list is read once, where it was scanned, copied and
+  scanned again. `check_authorization` is 4 to 7% slower (211 → 221 ns for an allowed admin, 793 → 847 ns for
+  a denial), with one more test at its start. Each is the best of three `core.bcyr` runs against 0.7.3, on
+  one machine.
 
 ### Fixed
 
-- **A comment right after an array's `]` is read as a comment.** In `commands = ["/bin/x"]# note = y` the
+- **`#` and `]` inside single quotes are text.** Only double quotes were tracked, so `'a # b'` was cut at the
+  `#`, and a `]` in a single-quoted entry ended the list.
+- **A comment right after a list's `]` is read as a comment.** In `commands = ["/bin/x"]# note = y` the
   parser stepped over the `#` and read `note` as a key.
+- **A carriage return at the start of a line is whitespace.** It made the parser take the whole line as
+  blank.
+
+### Known issues
+
+None of these is new, and each needs root to have set it up. They are on the roadmap.
+
+- A key given twice in one rule keeps the last value, so a second `deny_commands` line replaces the first and
+  what the first denied becomes allowed. Put everything in one list.
+- A policy file, fragment or `include_dir` that is group-writable is accepted. Keep them at 0644 and 0755 or
+  tighter.
+- A fragment that fails its ownership or mode check is skipped, not refused, so a rule in it that denies is
+  lost. `shakti -c` does not mention it.
+- The line written to `/var/log/agnos/sudo.log` does not say whether the command was allowed. The stderr line
+  does.
 
 ## [0.7.3] - 2026-12-10
 

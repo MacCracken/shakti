@@ -1,8 +1,8 @@
 # Shakti Roadmap
 
 Shipped feature history lives in [CHANGELOG.md](../../CHANGELOG.md) — this
-roadmap tracks **open work only**. Current release: **0.7.0** (cyrius pin
-6.2.12). The 0.1–0.6 line delivered the full Linux privilege surface: TOML
+roadmap tracks **open work only**. Current release: **0.7.4** (cyrius pin
+6.7.18). The 0.1–0.6 line delivered the full Linux privilege surface: TOML
 policy engine, env sanitization, command validation, timestamp caching,
 audit logging, real PAM auth (ADR-006), capability-based privilege
 (ADR-007), session logging + keystroke capture (ADR-008), and
@@ -117,6 +117,28 @@ agnoshi's and daimon's calls to `shakti_elevate()` are 0.9.x, with the other con
 - [ ] v1.0-criteria review closeout (below).
 - [ ] Freeze the consumer API + policy schema; document the stability
       guarantee.
+
+## Policy loading — what 0.7.4 left open
+
+Found while making the loader strict. Each needs root to have set it up, and
+each can make a rule allow more than its author meant.
+
+- [ ] **A key given twice in one rule** keeps the last value, so a second
+      `deny_commands` replaces the first. Refuse it, as TOML does.
+- [ ] **Group-writable files are accepted.** `load_policy` and the fragment
+      loader test only the world-writable bit (`mode & 2`). The session-log
+      directory already refuses both (`mode & 18`).
+- [ ] **A fragment that fails its ownership or mode check is skipped
+      silently.** Rules are first-match, so losing one that denies can let a
+      later one allow. Refuse the policy, or at least have `-c` say so.
+- [ ] **The audit file does not record the outcome.** `_build_file_line` has
+      no status, so a denied command reads like one that ran.
+- [ ] **A relative `session_log_dir`** is looked up from the caller's working
+      directory, as `include_dir` was. The directory must still be owned by
+      root and closed to others.
+- [ ] **A typed name can miss its rule where `/usr/sbin` is `/usr/bin`.** On
+      such a host `shakti id` resolves to `/usr/sbin/id`, which a rule for
+      `/usr/bin/id` does not match. It fails closed.
 
 ## Deferred (non-blocking, unscheduled)
 

@@ -10,8 +10,10 @@ Please report security issues privately via GitHub Security Advisories or email 
 
 | Version | Supported | Notes |
 |---|---|---|
-| 0.6.x   | Yes | Current. Real PAM auth (`unix_chkpwd`, ADR-006), capability drop (ADR-007), session logging (ADR-008), SELinux/AppArmor exec contexts (ADR-009). |
-| 0.3.x–0.5.x | No | Superseded Cyrius-port releases; upgrade to 0.6.x. |
+| 0.7.4 and later | Yes | Current. ⚠ Through 0.7.3 any user could choose the policy with `-p`; see the CHANGELOG. |
+| 0.7.0–0.7.3 | No | Upgrade to 0.7.4. |
+| 0.6.x   | No | Superseded. Real PAM auth (`unix_chkpwd`, ADR-006), capability drop (ADR-007), session logging (ADR-008), SELinux/AppArmor exec contexts (ADR-009). |
+| 0.3.x–0.5.x | No | Superseded Cyrius-port releases. |
 | 0.1.x–0.2.x | No  | Early Rust build (`rust-old/`) and initial Cyrius port. No security backports. |
 
 ## Security Properties

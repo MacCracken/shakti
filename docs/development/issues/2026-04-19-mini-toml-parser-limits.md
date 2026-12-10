@@ -3,10 +3,16 @@
 **Status**: **resolved in shakti 0.2.1** (2026-04-20). Case 1
 (multi-line arrays) closed by porting cyrius v5.4.17's canonical
 algorithm from `lib/toml.cyr` into `src/policy.cyr:parse_policy`.
-Case 2 (`#` inside array body) has a defensive advance-guard so it
-fails closed; the case itself stays out of scope with README-level
-workarounds documented. Case 3 (triple-quoted strings) deferred
-indefinitely.
+Case 3 (triple-quoted strings) deferred indefinitely.
+
+**Case 2 (`#` inside an array body) resolved in shakti 0.7.4** (2026-12-10).
+0.2.1 left it out of scope behind an advance-guard, and this file said it
+"fails closed". ⚠ It did not. The guard stepped over the `#` and the loop
+then read the strings in the comment, so a commented-out command stayed
+allowed. Lists now skip comments. The "Security impact: none" below was
+wrong for the same reason, and so was "a malformed array becomes an empty
+list → the rule matches no commands": an empty `commands` matches every
+command. A malformed array now refuses the policy.
 
 **History** — surfaced 2026-04-19 while writing
 `docs/examples/sudoers.toml` + the fragment files under

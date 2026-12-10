@@ -157,6 +157,55 @@ fn fuzz_refused_policy_denies() {
     return 0;
 }
 
+# ── parse_policy: no one-byte slip widens a rule ────────────────────
+# Takes a rule that allows everything but /bin/sh, with one capability, and
+# tries every byte value at every position outside the quoted strings. The
+# result must be refused, or still deny /bin/sh and still carry the
+# capability (a rule without one runs as full root). `#` is left out: it
+# turns a line into a comment, which is what it says.
+
+fn slip_never_widens() {
+    var src = "[[rules]]\nuser = \"*\"\ncommands = []\ndeny_commands = [\"/bin/sh\"]\ncapabilities = [\"CAP_KILL\"]\n";
+    var n = strlen(src);
+    var buf = alloc(n + 1);
+    memcpy(buf, src, n + 1);
+    var groups = vec_new();
+    var widened = 0;
+    var loaded = 0;
+    var tried = 0;
+    var inside = 0;
+    var pos = 0;
+    while (pos < n) {
+        var was = load8(src + pos);
+        if (was == 34) { inside = 1 - inside; }
+        # The quotes themselves are tried; the text between them is not.
+        if (inside == 0 || was == 34) {
+            var b = 0;
+            while (b < 256) {
+                if (b != 35) {
+                    store8(buf + pos, b);
+                    var p = parse_policy(buf, n);
+                    tried = tried + 1;
+                    if (policy_parse_error(p) == 0) { loaded = loaded + 1; }
+                    var sh = check_authorization(p, "x", groups, "root", "/bin/sh");
+                    if (authz_status(sh) != AZ_DENIED) { widened = widened + 1; }
+                    var ls = check_authorization(p, "x", groups, "root", "/bin/ls");
+                    if (authz_status(ls) == AZ_ALLOWED) {
+                        if (vec_len(authz_caps(ls)) != 1) { widened = widened + 1; }
+                    }
+                }
+                b = b + 1;
+            }
+            store8(buf + pos, was);
+        }
+        pos = pos + 1;
+    }
+    assert_eq(widened, 0, "a one-byte slip widened the rule");
+    assert_eq(tried, 75 * 255, "every byte at each of the 75 positions was tried");
+    assert_gt(loaded, 100, "harmless changes still load, so the test is not all refusals");
+    return 0;
+}
+
 # ── validate_command: crash-free + code-range ────────────────────
 # Invariants:
 #   - Return is SHK_OK (0) or a positive SHK_ERR_* code.
@@ -241,6 +290,7 @@ fn main() {
     test_group("fuzz: parse_policy");
     fuzz_parse_policy();
     fuzz_refused_policy_denies();
+    slip_never_widens();
 
     _fuzz_seed(0xCAFEBABEDEADBEEF);
     test_group("fuzz: validate_command");

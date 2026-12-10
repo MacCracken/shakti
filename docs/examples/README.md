@@ -55,35 +55,30 @@ commands = [
 ]
 ```
 
-Still **not supported** by shakti's local parser:
+A `#` comment can go anywhere outside quotes, inside a list too, so one
+command can be disabled in place:
 
-- **`#` comments inside array bodies.** An unquoted `#` between `[`
-  and `]` is treated as content and will confuse
-  `_shk_parse_str_array` — the defensive advance-guard prevents
-  infinite loops, but the entry is silently dropped. To disable a
-  command temporarily, move the `#` to a line outside the array:
+```toml
+commands = [
+    "/usr/bin/foo",
+    # "/usr/bin/risky-tool",   disabled pending security review
+    "/usr/bin/baz",
+]
+```
 
-  ```toml
-  # disabled pending security review:
-  # "/usr/bin/risky-tool",
-  commands = [
-      "/usr/bin/foo",
-      "/usr/bin/baz",
-  ]
-  ```
+⚠ shakti 0.7.3 and earlier read the strings inside such a comment, so
+`risky-tool` above would still be **allowed** there. On those versions, move
+the comment outside the list.
 
-  Or comment out the entire `[[rules]]` table.
+**Not supported**: triple-quoted strings (`"""..."""`), backslash escapes,
+datetimes, inline tables, dotted or quoted keys, numbers with `_`. A `\` in a
+string is a plain character. The parser is deliberately minimal. shakti's
+schema uses strings, whole numbers, `true` / `false` and lists of strings,
+under `[defaults]` and `[[rules]]`.
 
-- **Triple-quoted strings (`"""..."""`)**, datetimes, inline tables,
-  heterogeneous arrays, dotted keys. The parser is deliberately
-  minimal — shakti's sudoers schema uses scalar strings / ints /
-  bools, `[defaults]` + `[[rules]]` sections, and string arrays.
-
-An unknown key or section refuses the whole policy, fragments included.
-Keys are case-sensitive and are written without quotes.
-
-Inline comments (`# text`) on scalar key-value lines are stripped
-up to `\n`. Mixed `"`/`'` string quoting works.
+What shakti cannot read refuses the whole policy, fragments included. So does
+an unknown key or section. See "Refused policies" in
+[the overview](../architecture/overview.md) for the list.
 
 ## File permissions
 
@@ -110,8 +105,8 @@ The `--check` flag runs `lint_policy` over the configured policy
   `timestamp_ttl = 0` with `require_auth = true` (prompts every
   invocation — intentional or oversight?).
 
-If the policy or a fragment has an unknown key or section, there is nothing
-to lint. Run as root, `-c` then names the place and exits 1:
+If the policy or a fragment is refused, there is nothing to lint. Run as root,
+`-c` then names the place and exits 1:
 
 ```
 $ sudo shakti -c

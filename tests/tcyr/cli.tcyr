@@ -28,6 +28,7 @@ fn t_defaults_empty_argv() {
     assert_nonnull(cli, "empty argv parses to a valid CLI struct");
     assert_streq(load64(cli + CLI_TARGET), "root", "default target = root");
     assert_streq(load64(cli + CLI_POLICY), default_policy_path(), "default policy path");
+    assert_eq(load64(cli + CLI_POLICY_GIVEN), 0, "no -p given");
     assert_eq(load64(cli + CLI_INVALIDATE), 0, "invalidate flag off");
     assert_eq(load64(cli + CLI_LIST), 0, "list flag off");
     assert_eq(load64(cli + CLI_CHECK), 0, "check flag off");
@@ -90,11 +91,24 @@ fn t_user_long_missing_arg_errors() {
 fn t_policy_short() {
     var cli = _parse_cli_from(_v4("shakti", "-p", "/tmp/test.toml", "/bin/ls"));
     assert_streq(load64(cli + CLI_POLICY), "/tmp/test.toml", "-p sets policy path");
+    assert_eq(load64(cli + CLI_POLICY_GIVEN), 1, "-p is recorded as given");
 }
 
 fn t_policy_long() {
     var cli = _parse_cli_from(_v4("shakti", "--policy", "/etc/alt.toml", "/bin/id"));
     assert_streq(load64(cli + CLI_POLICY), "/etc/alt.toml", "--policy sets policy path");
+    assert_eq(load64(cli + CLI_POLICY_GIVEN), 1, "--policy is recorded as given");
+}
+
+fn t_policy_default_path_is_still_given() {
+    var cli = _parse_cli_from(_v4("shakti", "-p", default_policy_path(), "/bin/id"));
+    assert_eq(load64(cli + CLI_POLICY_GIVEN), 1, "-p with the default path counts too");
+}
+
+fn t_policy_after_the_command_is_not_ours() {
+    var cli = _parse_cli_from(_v4("shakti", "/bin/tool", "-p", "/etc/alt.toml"));
+    assert_eq(load64(cli + CLI_POLICY_GIVEN), 0, "a -p after the command belongs to the command");
+    assert_streq(load64(cli + CLI_POLICY), default_policy_path(), "and leaves the policy path alone");
 }
 
 fn t_policy_missing_arg_errors() {
@@ -210,6 +224,8 @@ fn main() {
     test_group("-p / --policy");
     t_policy_short();
     t_policy_long();
+    t_policy_default_path_is_still_given();
+    t_policy_after_the_command_is_not_ours();
     t_policy_missing_arg_errors();
     test_group("flag shorthands");
     t_invalidate();

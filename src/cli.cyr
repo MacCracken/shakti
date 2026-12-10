@@ -12,10 +12,11 @@
 # Both must include "src/lib.cyr" first for SHK_* constants +
 # default_policy_path().
 
-# CliArgs struct (heap-allocated, 64 bytes):
+# CliArgs struct (heap-allocated, 72 bytes):
 #   target_user (cstr), policy_path (cstr), invalidate (0/1),
 #   list (0/1), check (0/1), help (0/1), version (0/1),
-#   argv (vec<cstr> — command + args)
+#   argv (vec<cstr> — command + args), policy_given (0/1 — -p was used,
+#   whatever path it named; main.cyr allows that to root only)
 enum CliOff {
     CLI_TARGET = 0;
     CLI_POLICY = 8;
@@ -25,7 +26,8 @@ enum CliOff {
     CLI_HELP = 40;
     CLI_VERSION = 48;
     CLI_ARGV = 56;
-    CLI_SZ = 64;
+    CLI_POLICY_GIVEN = 64;
+    CLI_SZ = 72;
 }
 
 fn _cli_new() {
@@ -38,6 +40,7 @@ fn _cli_new() {
     store64(c + CLI_HELP, 0);
     store64(c + CLI_VERSION, 0);
     store64(c + CLI_ARGV, vec_new());
+    store64(c + CLI_POLICY_GIVEN, 0);
     return c;
 }
 
@@ -67,6 +70,7 @@ fn _parse_cli_from(args_vec) {
             i = i + 1;
             if (i >= n) { return 0; }
             store64(cli + CLI_POLICY, vec_get(args_vec, i));
+            store64(cli + CLI_POLICY_GIVEN, 1);
             i = i + 1;
         } elif (streq(a, "-k") == 1 || streq(a, "--invalidate") == 1) {
             store64(cli + CLI_INVALIDATE, 1);

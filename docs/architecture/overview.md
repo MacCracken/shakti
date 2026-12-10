@@ -242,13 +242,21 @@ selinux_context = "system_u:system_r:httpd_t:s0"   # SELinux hosts
 
 A policy file that shakti does not fully understand authorizes nothing. These refuse it:
 
-- a key that is not known in its section (`deny_comands`, `capabilites`);
-- a key before the first section;
-- a section other than `[defaults]` and `[[rules]]`.
+- a key that is not known in its section (`deny_comands`, `capabilites`), or a key before the first section;
+- a section other than `[defaults]` and `[[rules]]`;
+- a value of the wrong type (`commands = "/bin/ls"`, `log_session = yes`, `timestamp_ttl = 5m`);
+- a string or list that is not closed, or a key with no value;
+- a line that is not a section, a comment or `key = value`, or text left over after one;
+- an `include_dir` that is not an absolute path;
+- a file of 256 KiB or more.
 
-They used to be skipped. A skipped restriction widens a rule, and because rules are first-match, a skipped `[[rule]]` that would have denied lets a later one allow. The same error in a fragment refuses the whole policy.
+They used to be skipped or read as empty. A lost restriction widens a rule: an empty `commands` is every command, and an empty `capabilities` is full root. Because rules are first-match, a lost rule that would have denied lets a later one allow. The same error in a fragment refuses the whole policy.
 
-`sudo shakti -c` prints the file, the line and the name. Only a caller whose real uid is 0 sees that. Anyone else gets `failed to load policy`, because `-p` names any file and shakti can read all of them.
+`sudo shakti -c` prints the file, the line and the problem. Only a caller whose real uid is 0 sees that. Anyone else gets `failed to load policy`, because the text quotes a file they may not be able to read.
+
+### Who chooses the policy
+
+Root. `-p` / `--policy` is refused, in every mode, unless the caller's real uid is 0, and shakti does not fall back to the installed policy. Otherwise any root-owned file would do as a policy. The default path is a constant, and no environment variable is read for it.
 
 ### Policy Fragments
 

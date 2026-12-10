@@ -83,8 +83,9 @@ fn handle_request(user, command_argv) {
 ```
 
 `load_policy` returns 0 for a file it refuses. `parse_policy` always returns
-a policy; if it has an unknown key or section, `policy_parse_error` says where,
-the policy has no rules, and `check_authorization` denies everything under it.
+a policy; if shakti cannot read all of it, `policy_parse_error` says where and
+why, the policy has no rules, and `check_authorization` denies everything
+under it.
 `load_policy_reason` gives the same text with the file's path. ⚠ That text
 quotes the file, so show it only to someone who may read the file.
 
@@ -169,7 +170,8 @@ human-readable strings.
 `default_policy_path()` returns `/etc/agnos/sudoers.toml`.
 `default_timestamp_dir()` returns `/var/run/agnos/sudo`. Override via
 `cfg_set_policy_path` / `cfg_set_timestamp_dir` if your consumer uses
-a different domain root.
+a different domain root. ⚠ Never pass a policy path that an untrusted caller
+chose: whoever picks the policy picks the rules.
 
 ## Regenerating the bundle
 

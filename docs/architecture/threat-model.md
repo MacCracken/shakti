@@ -262,23 +262,39 @@ version.
 policy that grants the attacker `ALL` commands.
 
 **Mitigation**: `load_policy` stats the file first — rejects if
-`uid != 0` or mode has the world-writable bit set or path is a
-symlink (via the non-world-writable + root-owned checks). Same
+`uid != 0` or mode has the world-writable bit set. The checks follow
+symlinks, so they apply to the file a link points at. Same
 gates apply to every `include_dir` fragment. See
 [dependency-watch.md](../development/dependency-watch.md) assumption
 S1 + S7.
 
-**A mistake in the file** (A5 without the hostility) is refused rather
-than skipped when it is an unknown key or section: a misspelled
-`deny_commands` or `capabilities` used to vanish and widen its rule. Wrongly
-typed values are not covered yet, for example `commands = "/bin/ls"`, which
-reads as an empty list and so as every command.
+**Choosing another policy** (A1). Until 0.7.4 any caller could pass `-p` with
+any root-owned file, and its rules ran commands as root: an old backup or an
+installed example was enough. `-p` is now refused unless the real uid is 0,
+before any mode reads a policy and with no fall back to the installed one. A
+relative `include_dir` is refused as well, because it was looked up from the
+caller's working directory. The default path is a constant and no environment
+variable is read for it. A library consumer picks its own path
+(`cfg_set_policy_path`) and must not take it from an untrusted caller.
+Tested with a setuid binary in `tests/integration/policy_load.sh`.
 
-**Disclosure through the error text.** The reason for a refusal quotes a
-name from the file, and any caller can point `-p` at any root-owned file. So
-`src/main.cyr` prints it only when the real uid is 0. It does not use
-`access(2)` on the path, which a swapped symlink would defeat. Tested with a
-setuid binary in `tests/integration/policy_load.sh`.
+**A mistake in the file** (A5 without the hostility) refuses the policy
+when shakti cannot read it as written: an unknown key or section, a value of
+the wrong type, an unclosed string or list, a stray line. Each used to be
+skipped or read as empty, which widens a rule. `fuzz.tcyr` changes every
+structural byte of a rule to every other value and checks that none of the
+results allows more.
+
+**Residual risk**: a mistake that is still valid. A key given twice in one
+rule keeps the last value, so a second `deny_commands` line replaces the
+first. A wrong path or name inside the quotes cannot be told from a right
+one; `shakti -c` and review are what there is. Group-writable files are
+accepted, and a fragment that fails its ownership or mode check is skipped
+without a word.
+
+**Disclosure through the error text.** The reason for a refusal quotes the
+policy, which may be readable by root only. So `src/main.cyr` prints it only
+when the real uid is 0.
 
 ### T9 — TTY hijack / timestamp reuse (A2, A3)
 
