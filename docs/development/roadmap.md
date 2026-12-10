@@ -59,51 +59,55 @@ change was required.
       (threat model S8); documented-partial today, revisit if a consumer
       needs hardening.
 
-## 0.8.x — AGNOS kernel integration — BLOCKED on AGNOS (upstream)
+## 0.8.x — The agnos backend — waits on kavach's identity surface
 
-> **Operator ruling, 2026-12-10: shakti is an AGNOS target.** The re-scope floated below ("Linux/aarch64 only;
-> AGNOS N/A by kernel design"), and the agnos issue's 2026-08-31 close note recommending it, are **rejected**.
-> shakti's agnos backend runs on a privilege model in which **users and agents have separate ids** (the
-> cross-repo design lives in agnosticos `docs/development/planning/identity-and-authorization-model.md`).
-> **Decided the same day: the ids are userland identities, enforced by kavach** — the agnos kernel gets no
-> uid/gid, credentialed exec or capset. So the work is shakti's, not the kernel's: an agnos backend that elevates
-> by kavach capability under the caller's user or agent id (ADR-007's capability idea, without the Linux uid
-> transition), blocked only on that kavach identity surface existing. The uid-model items below are superseded.
-> What the agnos target lacks today, from the 0.7.3
-> `--agnos` build (2026-12-10, agnos 1.57.19): no uid/gid (every process is uid 0, no groups); no
-> `setuid`/`setgid`/`setgroups`; capability calls (`capset`, `prctl`) return -38; no `execve` that replaces
-> the process (only spawn-and-wait) and no `dup2` (agnos has `exec_redirect`); `stat` has no owner field; no
-> PTYs, `setsid` or controlling terminal; `waitpid` / `unlink` differ in arguments; and `timestamp.cyr`'s own
-> `SYS_LSTAT` / `SYS_READLINK` numbers override agnos's. (`fork`#96 exists since agnos 1.56.54.) Under the
-> userland-ids decision the uid, setuid, capset and `stat`-owner gaps are by design, not missing features; the
-> exec, `dup2`, PTY and argument-shape differences are what the agnos backend has to work around.
+> **Operator ruling, 2026-12-10: shakti is an AGNOS target.** Users and agents have separate ids. The ids are
+> userland identities, rooted in sigil and enforced by kavach. The agnos kernel gets no uid/gid, `setuid`,
+> `capset` or credentialed exec, so those are gaps by design and not work to wait for. This replaces the
+> "Linux/aarch64 only; AGNOS N/A by kernel design" re-scope and the agnos issue's 2026-08-31 close note
+> (`agnos/docs/development/issues/archived/2026-06-16-shakti-privilege-model-kernel-gap.md`).
 
-**Blocked: AGNOS has no privilege model to integrate with (verified against
-AGNOS 1.45.10).** AGNOS is by design a single-user, always-root system —
-`getuid`#15 returns `0` ("always root"), and there is **no `setuid`/`setgid`/
-`setgroups`** in the syscall surface (0–55); the process model is `spawn`#3 /
-`execwait`#37 (no `fork`, no caller-argv on exec). A privilege-*de-escalation*
-tool has nothing to de-escalate into. Every sub-item below depends on an
-AGNOS primitive that does not yet exist.
+**Design: [ADR-012](../adr/012-agnos-backend.md)** (Proposed). Elevation is a kavach grant, taken for one
+command under the caller's own user or agent id. A broker that the caller did not start evaluates policy and runs
+the command. The person at the machine confirms with a one-time code, not a password. It stands on
+[kavach ADR-012](https://github.com/MacCracken/kavach/blob/main/docs/adr/012-user-and-agent-ids.md), whose open
+questions the operator has to settle first.
 
-Filed the gap + what shakti needs (prioritised) as an AGNOS issue:
-`agnos/docs/development/issues/2026-06-16-shakti-privilege-model-kernel-gap.md`.
-Unblocks when AGNOS lands **P0 identity (real uid/gid)** + **P0 credentialed
-exec** — or is re-scoped to "Linux/aarch64 only; AGNOS N/A by kernel design"
-if single-user-always-root is AGNOS's intended end state.
+The old per-feature list maps onto it like this:
 
-- [ ] _(blocked)_ Identity & privilege drop on the AGNOS kernel — needs a
-      real uid/gid model + a `setuid`-equivalent / credentialed exec.
-- [ ] _(blocked)_ Least-privilege / capability equivalent (ADR-007) — needs
-      an AGNOS capability model.
-- [ ] _(blocked)_ Authentication backend (`unix_chkpwd`/PAM equivalent) —
-      needs an AGNOS credential store + verify primitive.
-- [ ] _(blocked)_ MAC / exec-context equivalent (ADR-009) — needs an AGNOS LSM.
-- [ ] _(blocked)_ Session-logging PTY path — needs an AGNOS pty/termios surface
-      (today: blocking kbd stdin only, no pty / no `TIOCSTI`).
-- [ ] Kernel/ABI abstraction seam (Linux + AGNOS one source) — meaningful
-      only once an AGNOS privilege ABI exists; building it now would be
-      speculative (no real second implementation to abstract to).
+| Old item | Now |
+|---|---|
+| Identity and privilege drop | No drop. The caller keeps its id and gains named capabilities. |
+| Capability equivalent (ADR-007) | kavach grants, in the new `grant` policy key. |
+| Authentication backend | kavach's confirmation prompt. shakti reads no secret. |
+| MAC / exec context (ADR-009) | Linux only. The policy keys are refused on agnos. |
+| Session logging PTY | Captured mode: the command's output goes to a file. |
+| Kernel/ABI seam | The first bite below. |
+
+**Once ADR-012 is accepted** (none of these needs kavach):
+
+- [ ] **The seam.** Split the Linux-only bodies behind `#ifndef CYRIUS_TARGET_AGNOS` (ADR-012 § 8), so that
+      `cyrius build --agnos` succeeds. The agnos arm refuses every request. Takes in `timestamp.cyr`'s own
+      `SYS_LSTAT` / `SYS_READLINK`, which override agnos's numbers. CI builds both targets.
+- [ ] **The agnos policy file.** `/etc/agnos/shakti.toml`, the `agent` and `grant` keys, and a loader that refuses
+      the file on a key agnos cannot honour or does not know. Lint (`-c`) and list (`-l`) for it.
+- [ ] **The request codec.** argv, working directory and environment, with agnos's limits (16 arguments, 1024
+      bytes; 16 variables, 1024 bytes) as refusals. Fuzzed.
+- [ ] **The runner.** `spawn_path` with clean descriptors, the wait, the status mapping, console and captured
+      output. Tested on the real kernel in QEMU with no identity involved.
+
+**After kavach's identity surface** (in this order):
+
+- [ ] **Signed policy.** The detached sigil signature, checked by the broker, and `--sign-policy`. Needs kavach's
+      device key and `identity.manage`.
+- [ ] **The broker role.** Request in, policy, `kavach_elevate_begin`, run, `kavach_elevate_end`. Host
+      integration test over kavach's Linux arm first, then QEMU.
+- [ ] **The client.** `shakti_elevate()` in the bundle, for agnoshi to call on a typed `shakti` line. `/bin/shakti`
+      run with no identity channel says why it cannot elevate.
+- [ ] **Threat model and audit.** The agnos column in `architecture/threat-model.md`, including what is *not*
+      enforced, and a P(-1) pass over the new code.
+
+agnoshi's and daimon's calls to `shakti_elevate()` are 0.9.x, with the other consumers.
 
 ## 0.9.x — Consumer integration, v1 closeout, freeze
 
