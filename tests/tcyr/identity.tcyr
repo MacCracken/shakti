@@ -276,8 +276,76 @@ fn t_parse_uint_normal_values() {
     assert_eq(_identity_parse_uint(buf, 0, strlen(s)), 0, "0 parses");
 }
 
+# ── groups after the caller took its memory back ────────────────────
+
+# The first group lookup of a program, inside a scope whose arena is then
+# reset and filled with text that reads as a group file. Runs in a child, as
+# only the first lookup reads /etc/group. `by_name` picks which of the two
+# public lookups makes that first one. Exits 10 when nothing leaked in.
+fn _groups_after_scope(by_name) {
+    var gids[64];
+    var al = arena_allocator(1048576);
+    if (alloc_push(al) < 0) { return 11; }
+    if (by_name == 1) { identity_lookup_groups("root"); }
+    else { identity_lookup_gids("root", 0, &gids, 16); }
+    alloc_pop();
+    reset_via(al);
+    alloc_push(al);
+    var i = 0;
+    while (i < 40000) {
+        var p = alloc(24);
+        if (p != 0) { memcpy(p, "\nforged:x:4242:root\nx:x:1", 24); }
+        i = i + 1;
+    }
+    alloc_pop();
+    if (_vec_has(identity_lookup_groups("root"), "forged") == 1) { return 12; }
+    var n = identity_lookup_gids("root", 0, &gids, 16);
+    i = 0;
+    while (i < n) {
+        if (load32(&gids + i * 4) == 4242) { return 13; }
+        i = i + 1;
+    }
+    if (_vec_has(identity_lookup_groups("root"), "root") == 0) { return 14; }
+    return 10;
+}
+
+fn _vec_has(v, name) {
+    var i = 0;
+    while (i < vec_len(v)) {
+        if (streq(vec_get(v, i), name) == 1) { return 1; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn t_groups_outlive_the_callers_scope(by_name, what) {
+    var pid = sys_fork();
+    if (pid == 0) { sys_exit_group(_groups_after_scope(by_name)); }
+    var tag, code = wait_pid(pid);
+    assert_eq(is_ok(tag), 1, "child reaped");
+    assert_eq(code, 10, what);
+}
+
+# With as many scopes open as the stdlib allows, a lookup opens none of its
+# own, and must not close one of the caller's either.
+fn t_group_lookup_keeps_the_callers_scopes() {
+    var opened = 0;
+    while (alloc_push(fl_allocator()) == 0) { opened = opened + 1; }
+    var gids[64];
+    identity_lookup_gids("root", 0, &gids, 16);
+    var closed = 0;
+    while (alloc_pop() == 0) { closed = closed + 1; }
+    assert_gt(opened, 0, "scopes opened");
+    assert_eq(closed, opened, "every scope of the caller is still there");
+}
+
 fn main() {
     alloc_init();
+
+    test_group("groups and the caller's scope");
+    t_groups_outlive_the_callers_scope(1, "identity_lookup_groups first: no forged group");
+    t_groups_outlive_the_callers_scope(0, "identity_lookup_gids first: no forged group");
+    t_group_lookup_keeps_the_callers_scopes();
 
     test_group("identity lookups");
     t_lookup_uid_root();

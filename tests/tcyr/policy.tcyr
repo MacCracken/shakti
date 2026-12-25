@@ -41,7 +41,7 @@ fn t_parse_rule_count() {
 # newline after `[`, silently dropping every entry. Fixed by porting
 # the cyrius v5.4.17 `lib/toml.cyr` bracket/quote state machine into
 # parse_policy's value-extract block. See
-# docs/development/issues/2026-04-19-mini-toml-parser-limits.md.
+# docs/development/issues/archived/2026-04-19-mini-toml-parser-limits.md.
 fn t_multiline_array_parses() {
     var s = "[defaults]\ntimestamp_ttl = 600\n\n[[rules]]\nuser = \"alice\"\ncommands = [\n    \"/usr/bin/id\",\n    \"/usr/bin/whoami\",\n    \"/usr/bin/systemctl restart *\",\n]\nrequire_auth = true\n";
     var p = _parse_src(s);
@@ -457,6 +457,22 @@ fn t_parse_error_sections() {
       "line 1: key 'timestamp_ttl' is before the first section");
 }
 
+fn t_triple_quotes() {
+    # TOML's multi-line strings are not supported. As the value of a key they
+    # must not be read as an empty string with something after it.
+    _assert_refused("[[rules]]\nuser = \"\"\"alice\"\"\"\n",
+      "line 2: unexpected text after the value of 'user'");
+    _assert_refused("[[rules]]\nuser = \"\"\"\nalice\"\"\"\n",
+      "line 2: unexpected text after the value of 'user'");
+    # In a list they are the text between two empty strings, and an empty
+    # pattern matches no command.
+    var p = _parse_src("[[rules]]\ncommands = [\"\"\"/bin/x\"\"\"]\n");
+    var cmds = rule_commands(vec_get(policy_rules(p), 0));
+    assert_eq(vec_len(cmds), 3, "three strings in the list");
+    assert_streq(vec_get(cmds, 1), "/bin/x", "the text is one of them");
+    assert_eq(command_matches("/bin/y", vec_get(cmds, 0)), 0, "an empty pattern matches no command");
+}
+
 fn t_parse_error_text_is_printable() {
     # ESC in a key must not reach a terminal, and a long one is cut.
     _assert_refused("[[rules]]\n\x1b[2Jx = 1\n", "line 2: unknown key '?[2Jx' in [[rules]]");
@@ -635,6 +651,7 @@ fn main() {
     t_parse_error_names_key_and_line();
     t_parse_error_first_wins();
     t_parse_error_sections();
+    t_triple_quotes();
     t_parse_error_text_is_printable();
     t_every_known_key_is_accepted();
     t_comment_after_array_is_not_a_key();

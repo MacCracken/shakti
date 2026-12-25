@@ -8,16 +8,15 @@
 # glibc lookup on the root side, so this works against every NSS backend
 # the system is configured for (files, LDAP, SSSD, …).
 #
-# We deliberately do NOT dlopen libpam directly: that path drags in
-# PAM's transitive NSS module dlopen, which is still blocked on cyrius's
-# setuid-safe helper-trust model (see docs/development/roadmap.md and
-# docs/adr/006-pam-auth-via-unix-chkpwd.md). The unix_chkpwd helper is
-# itself setuid-root and shipped/owned by the distro, so it sidesteps
-# that blocker entirely.
+# We deliberately do NOT dlopen libpam directly: that would run PAM's
+# modules, and whatever NSS modules they load, inside this setuid process.
+# The unix_chkpwd helper is itself setuid-root and shipped/owned by the
+# distro, so the same check happens outside it (see
+# docs/adr/006-pam-auth-via-unix-chkpwd.md).
 #
-# `su_authenticate` is retained ONLY as the degradation path for systems
-# that ship no unix_chkpwd helper; `pam_authenticate` falls back to it
-# via the SHK_ERR_PAM_UNAVAILABLE seam.
+# `su_authenticate` is retained ONLY for when unix_chkpwd is missing or
+# cannot be run: `pam_authenticate` then answers SHK_ERR_PAM_UNAVAILABLE,
+# and `authenticate` asks su instead.
 
 fn pam_service_name() { return "shakti"; }
 
@@ -27,11 +26,14 @@ fn pam_service_name() { return "shakti"; }
 #    1                          on success (PAM_AUTH_OK)
 #    0                          on a rejected password (PAM_AUTH_FAIL) —
 #                               a wrong password must NOT trigger a second
-#                               attempt via the su shim
+#                               attempt via the su shim — and on an empty
+#                               one, which the helper would accept for an
+#                               account that has no password
 #    0 - SHK_ERR_PAM_UNAVAILABLE on helper-missing OR a transient backend
 #                               error (pipe/fork/exec) — signals the
 #                               authenticate() wrapper to degrade to su
 fn pam_authenticate(username, password) {
+    if (load8(password) == 0) { return 0; }
     var rc = pam_unix_authenticate(username, password);
     if (rc == PAM_AUTH_OK) { return 1; }
     if (rc == PAM_AUTH_FAIL) { return 0; }
@@ -41,21 +43,48 @@ fn pam_authenticate(username, password) {
 }
 
 # ── su_authenticate ────────────────────
-# Fork /usr/bin/su, pipe password to its stdin, check exit status.
+# Pipe the password to /usr/bin/su's stdin and read its exit status.
 # Returns:
 #   1 on successful authentication
 #   0 on failed authentication (wrong password)
-#   negative SHK_ERR_* on spawn/IO error
+#   negative SHK_ERR_* on spawn/IO error, on an exit status that nobody
+#     saw, and from uid 0
 fn su_authenticate(username, password) {
-    # pipe for password → su stdin
+    # su asks uid 0 for no password, so from there its exit 0 says nothing
+    # about the one we were given.
+    if (sys_getuid() == 0) { return 0 - SHK_ERR_PAM_UNAVAILABLE; }
+    return _shk_su_verify("/usr/bin/su", username, password);
+}
+
+# su_authenticate with the path of the program to run.
+fn _shk_su_verify(helper, username, password) {
+    # An empty password is never an authentication, whatever the account.
+    if (load8(password) == 0) { return 0; }
+    # A name that starts with '-' is an option to su: `su -c true --help`
+    # prints a text and exits 0. An empty one is no user either.
+    if (load8(username) == 0 || load8(username) == 45) { return 0; }
+    # The most that su's side reads (PAM_MAX_RESP_SIZE), and the same limit
+    # as pam_unix_authenticate. It also keeps the write below within what an
+    # empty pipe always takes, so it cannot block.
+    var plen = strlen(password);
+    if (plen > PAM_MAX_PASSWORD) { return 0; }
+
     var pfd = alloc(16);
     if (pfd == 0) { return 0 - SHK_ERR_IO; }
-    var pr = syscall(SYS_PIPE, pfd);
-    if (pr < 0) { return 0 - SHK_ERR_IO; }
+    if (sys_pipe(pfd) < 0) { return 0 - SHK_ERR_IO; }
     var rfd = load32(pfd);
     var wfd = load32(pfd + 4);
 
-    var pid = sys_fork();
+    # Write before the fork, while this process holds the read end. Written
+    # after it, with that end closed, a su that is missing or gives up early
+    # leaves the pipe without a reader, and SIGPIPE ends shakti before it
+    # can record the attempt.
+    var sent = 0;
+    if (sys_write(wfd, password, plen) == plen) {
+        if (sys_write(wfd, "\n", 1) == 1) { sent = 1; }
+    }
+    var pid = 0 - 1;
+    if (sent == 1) { pid = sys_fork(); }
     if (pid < 0) {
         sys_close(rfd);
         sys_close(wfd);
@@ -63,22 +92,23 @@ fn su_authenticate(username, password) {
     }
 
     if (pid == 0) {
-        # Child: redirect stdin from pipe, run `su -c true <user>`.
+        # Child: redirect stdin from pipe, run `su -c true <user>`. With
+        # stdin closed in the parent the pipe can BE fd 0: leave it open.
         sys_close(wfd);
-        syscall(SYS_DUP2, rfd, 0);
-        sys_close(rfd);
+        sys_dup2(rfd, 0);
+        if (rfd != 0) { sys_close(rfd); }
 
         # Send stdout/stderr to /dev/null — we only care about exit status
-        var devnull = syscall(SYS_OPEN, "/dev/null", O_WRONLY, 0);
+        var devnull = sys_open("/dev/null", O_WRONLY, 0);
         if (devnull >= 0) {
-            syscall(SYS_DUP2, devnull, 1);
-            syscall(SYS_DUP2, devnull, 2);
-            sys_close(devnull);
+            sys_dup2(devnull, 1);
+            sys_dup2(devnull, 2);
+            if (devnull > 2) { sys_close(devnull); }
         }
 
         var argv = alloc(8 * 5);
         if (argv == 0) { sys_exit(127); }
-        store64(argv + 0,  "/usr/bin/su");
+        store64(argv + 0,  helper);
         store64(argv + 8,  "-c");
         store64(argv + 16, "true");
         store64(argv + 24, username);
@@ -93,32 +123,18 @@ fn su_authenticate(username, password) {
         if (envp == 0) { sys_exit(127); }
         store64(envp, 0);
 
-        sys_execve("/usr/bin/su", argv, envp);
+        sys_execve(helper, argv, envp);
         sys_exit(127);
     }
 
-    # Parent: close read end, send password + newline, close write end
     sys_close(rfd);
-    var plen = strlen(password);
-    if (plen > 0) { file_write(wfd, password, plen); }
-    file_write(wfd, "\n", 1);
     sys_close(wfd);
 
-    # Reap child, check exit status
-    var stbuf = alloc(8);
-    if (stbuf == 0) {
-        # Reap without status info to avoid zombying the child;
-        # auth result is unknown so fail closed.
-        sys_waitpid(pid, 0, 0);
-        return 0 - SHK_ERR_IO;
-    }
-    store64(stbuf, 0);
-    var wr = sys_waitpid(pid, stbuf, 0);
-    if (wr < 0) { return 0 - SHK_ERR_IO; }
-    var status = load32(stbuf);
-    if (WIFEXITED(status) == 1) {
-        if (WEXITSTATUS(status) == 0) { return 1; }
-    }
+    # wait_pid answers Err, not a made-up status, when it did not reap this
+    # child itself: with SIGCHLD ignored the kernel does. Fail closed then.
+    var tag, code = wait_pid(pid);
+    if (is_ok(tag) == 0) { return 0 - SHK_ERR_IO; }
+    if (code == 0) { return 1; }
     return 0;
 }
 

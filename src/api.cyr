@@ -1,7 +1,7 @@
 # api.cyr — consumer API
 #
 # Port of rust-old/src/api.rs. Provides the high-level evaluate()
-# entry point used by the three shakti consumers:
+# entry point, with an auth mode for each planned consumer:
 #   - argonaut (init):   AuthMode::Skip — already authenticated at boot
 #   - agnoshi (shell):   AuthMode::Interactive — full sudo experience
 #   - daimon (agent):    AuthMode::TimestampOnly — no terminal

@@ -7,6 +7,144 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.5] - 2026-12-24
+
+Moves shakti to cyrius 6.7.24 and closes both open issues. The way shakti learns how a child ended had more
+faults than the issue named, the `su` fallback could accept a password nobody had checked, and a caller could
+keep a command out of the logs.
+
+### Security
+
+- **A caller could run a command without a trace.** With a file size limit of 0 and SIGXFSZ ignored or blocked,
+  the line for `/var/log/agnos/sudo.log` was not written, nothing said so, and the command ran. With
+  `log_session` the transcript stayed empty too. `execve` keeps all three settings, setuid included, so anyone
+  with a rule could do it. shakti now lifts the limit for its own files before anything else, and sets SIGXFSZ
+  back to its default and unblocks it. The command runs under the caller's limit, as before. A hard limit
+  cannot be lifted without CAP_SYS_RESOURCE, which a container may withhold. There shakti ends with SIGXFSZ
+  when the audit line does not fit, before the command starts.
+- **As uid 0, where `unix_chkpwd` is missing or cannot be run, any password could be accepted.** The fallback
+  then asks `/usr/bin/su`, and su does not ask uid 0 for a password: its exit 0 was read as "correct".
+  `su_authenticate` now answers "unavailable" (`0 - SHK_ERR_PAM_UNAVAILABLE`) for uid 0, so shakti run by
+  root under a rule with `require_auth`, or a library consumer that runs as root and checks somebody else's
+  password, refuses instead. The same fallback is taken when the pipe or the fork for a working `unix_chkpwd`
+  fails. Whether su let root in depended on the system. With a `unix_chkpwd` that cannot be run, 0.7.4 accepted
+  a wrong password on Ubuntu 24.04 and Debian 12 (Linux-PAM 1.5). On Ubuntu 25.10 and Arch Linux (Linux-PAM
+  1.7) su needs that helper itself, for its account check, and refused.
+- **`su_authenticate` accepted some names with any password.** A name that starts with `-` is an option to
+  su, and `su -c true --help` exits 0. Such a name, and an empty one, is now refused. shakti itself passes
+  the caller's name from `/etc/passwd`; a library consumer can pass anything.
+- **An empty password is refused by the library too.** The prompt always did. The stdlib runs `unix_chkpwd`
+  so that it accepts the empty password for an account that has none, so `authenticate(user, "")` said yes
+  for such an account. `authenticate`, `pam_authenticate` and `su_authenticate` now return 0.
+- **The table of dangerous environment variables could lose its contents** in a library consumer that calls
+  shakti inside an allocator scope (`alloc_push`) and then resets it. After that `PYTHONPATH`, `IFS` and the
+  others no longer matched, or the lookup crashed. The tables now live in memory that no scope takes back,
+  and a table that cannot be built whole for lack of memory ends the program, as before.
+- **The same for group lookups**: after such a reset the caller's groups were read from whatever had been
+  written over the text of `/etc/group`. The fault is in the stdlib's `lib/grp.cyr` and is fixed in cyrius
+  6.8.1; until then shakti has the file read with an allocator that the scope does not touch.
+
+### Fixed
+
+- **A caller that ignores SIGCHLD no longer breaks shakti.** `execve` keeps that setting, and under it the
+  kernel reaps shakti's children itself, so their exit status is lost. shakti now sets SIGCHLD back to its
+  default before anything else. Under 0.7.4 with SIGCHLD ignored:
+  - a correct password was rejected;
+  - a command on a PTY (`log_session`, or a target that is neither the caller nor root) always ended with
+    exit 0, in the session log as well. A command that exits 7 and one killed by a signal did, and so did
+    one that never started because the privilege drop failed.
+
+  The command that shakti runs now starts with the default as well. This and the file size limit above close
+  item 2 of `docs/development/issues/archived/2026-10-06-pam-wait-unobserved-sigchld-ign.md`.
+- **A session log that cannot be written refuses the command.** shakti looked only at whether the file could
+  be created. On a full disk the command ran and the transcript stayed empty. Now shakti prints
+  `shakti: cannot write the session log; refusing` and exits 1 when the header does not fit. The audit line on
+  stderr is written before that, so it still says `STATUS=ALLOWED` for a command that did not start. A disk
+  that fills up later still cuts the transcript short. Both are on the roadmap.
+- **A file size limit no longer ends shakti.** With SIGXFSZ at its default, a limit below the size of the audit
+  log killed every call before the command, and one below the size of the transcript killed a logged session
+  part of the way. Where a hard limit cannot be lifted this is still so.
+- **An exit status that nobody saw is a failure.** For a command on a PTY shakti prints
+  `shakti: could not learn how the command ended` and exits 1. In `su_authenticate` it is an error, not a
+  verdict.
+- **A `su` that is missing or ends early no longer ends shakti.** The password was written to a pipe whose
+  reader could be gone, and SIGPIPE killed shakti before it could record the attempt. A password over 512
+  bytes is refused before su starts, as it is for `unix_chkpwd`. The check also works when shakti is started
+  with stdin or stdout closed.
+- **`shk_read_environment` no longer reads `/proc/self/environ`.** It takes the block the kernel put on the
+  stack at the start, through the stdlib's `env_block`. So it works where `/proc` is not mounted, and it leaves
+  no outgrown buffers behind: reading 40 KB of variables took more than 60 KB of heap and now takes less. This
+  closes L-2 of the 2026-04-20 review.
+- **`cyrius build --aarch64` builds.** shakti declared the x86_64 numbers of 8 system calls itself. It now
+  uses the stdlib's names and wrappers, which have one set per architecture. Under `qemu-aarch64` the unit
+  suites pass, but for one test that starts a copy of itself, which the emulator cannot. It has not run on
+  aarch64 hardware, and there is no aarch64 release.
+- **CI's scan for `system(`, `exec_str(` and `sys_system(` never looked.** grep could not read the patterns, and
+  the error was hidden, so the step passed whatever `src/` held. It finds them now, and a pattern that cannot be
+  read fails the step. `src/` has none of the three.
+
+### Changed
+
+- **Toolchain `6.7.18` → `6.7.24`, and the sakshi dependency `2.7.0` → `2.7.1`.** `cyrius.lock` is resolved
+  anew: 46 stdlib files, sakshi's own file and its commit. The CLI is 339,240 bytes, down from 410,824.
+- **`[build] strict = true`**: a public function defined in two files is now a build error. By default the
+  last definition wins with a warning.
+- **`dist/shakti.cyr` needs cyrius 6.7.22 or later.** It no longer defines the constants that the stdlib has
+  (`SYS_LSTAT`, `SYS_READLINK`, `SYS_CLOCK_GETTIME`, `SYS_CAPGET`, `SYS_CAPSET`, `SYS_POLL`, `O_NOFOLLOW`), nor
+  its own names for three more: use `STAT_MTIME`, `EINTR` and `SFD_*` instead of `STAT_MTIME_OFF`,
+  `EINTR_ERRNO` and `SFD_*_FLAG`.
+- **LICENSE is the GPL notice that names version 3 only**, in the wording the other AGNOS repos use. The
+  license is the same, GPL-3.0-only.
+- **CI and the release download the cyrius installer first and then run it.** Piped into `sh`, a failed
+  download was an empty script that succeeded.
+
+### Performance
+
+- The whole of `tests/bcyr/core.bcyr`, harness included, takes 16.8 billion instructions in user mode, down
+  from 49.4 (7.2 billion cycles, down from 18.5). All of it is the toolchain's: 0.7.4's sources built with
+  6.7.24 take the same 16.8. No times are given for the single benchmarks, because the machine was busy.
+
+### Documentation
+
+- The integration guide's manifest is one that builds, with the current tag and the leaves that
+  `dist/shakti.deps` brings. Its "piecemeal" option is gone: naming single `src/` files in a manifest does not
+  build, because they include each other by their paths here.
+- README and the guide told consumers to declare sakshi themselves. That is not needed: `cyrius deps` reads the
+  tag from shakti's own manifest and locks it.
+- README, the guide and the overview name the planned consumers (argonaut, agnoshi, daimon) and say that none of
+  them uses the bundle yet. README said that four did.
+- The threat model has the ignored SIGCHLD (T13) and the file size limit (T14). The dependency watch, the
+  roadmap, SECURITY, CONTRIBUTING and the overview are brought up to date.
+- The roadmap lists what a caller or a disk can still do to the record of a command.
+- The reason given for shakti's own policy parser was out of date: the stdlib's TOML parser does read `[table]`
+  sections. shakti keeps its own because the policy format is a small subset on purpose.
+- Both files in `docs/development/issues/` are closed and moved to `archived/`.
+
+### Tests
+
+- `tests/integration/auth.sh`, run by `cli.sh`: the real binary started with SIGCHLD ignored, su as uid 0, and a
+  real `unix_chkpwd` against a password file of its own in a mount namespace, once with that helper made
+  unusable. Also that a password is remembered and that `-k` forgets it. Of its 15 checks the 0.7.4 binary
+  fails 6. Each part is skipped where the host cannot do it.
+- `tests/integration/audit_log.sh`, run by `cli.sh`: a setuid-root shakti started by uid 1 under soft and hard
+  file size limits, with SIGXFSZ at its default, ignored and blocked, and with a full disk for the transcripts.
+  Of its 21 checks the 0.7.4 binary fails 12, and 14 where root holds CAP_SYS_RESOURCE.
+- **A broken shakti no longer reads as a host that cannot run a test.** `session_log.sh` skipped itself when
+  shakti's own code could not open a PTY, and `policy_load.sh` skipped its setuid part when `shakti -c` failed,
+  so both passed on such a build. They now ask the host without shakti, as `auth.sh` does, and fail.
+  `policy_load.sh` 52 → 53 checks.
+- `session_log.sh` run as root failed wherever there is a user `nobody`: the file that this user should read lay in
+  a directory that it cannot enter. It, `policy_load.sh`, `auth.sh` and `audit_log.sh` now pass as root on
+  Ubuntu 24.04 and 25.10, Debian 12 and Arch Linux as well.
+- `auth.tcyr` 5 → 30 assertions, `env.tcyr` 61 → 80, `identity.tcyr` 40 → 46, `policy.tcyr` 255 → 264,
+  `session.tcyr` 13 → 18.
+  (`env.tcyr` makes one more for each safe variable that is set where it runs.)
+
+### Known issues
+
+- **`cyrius build --agnos` still fails**, as before. shakti no longer replaces agnos's system call numbers with
+  Linux's, so the build now names what is missing there. The plan is ADR-012.
+
 ## [0.7.4] - 2026-12-10
 
 Security release. Until now any user could choose the policy that shakti runs commands under, and a slip in
@@ -150,7 +288,7 @@ These fixes arrive through the stdlib's `lib/pam.cyr`. shakti calls its
   its own, so `waitpid` fails. The 6.6.2 code then read an uninitialised stack word as the
   helper's exit status, and a 0 there meant `PAM_AUTH_OK`. Now a verdict that `waitpid` did not
   observe is `PAM_AUTH_FAIL`. This closes item 1 of
-  `docs/development/issues/2026-10-06-pam-wait-unobserved-sigchld-ign.md`. Item 2 is still open:
+  `docs/development/issues/archived/2026-10-06-pam-wait-unobserved-sigchld-ign.md`. Item 2 is still open:
   reset SIGCHLD to SIG_DFL at startup, because under an inherited SIG_IGN every password,
   correct or not, is now rejected.
 - **CYRIUS-2026-0050 (cyrius 6.7.18): the password is sent to `unix_chkpwd` with its
@@ -1030,7 +1168,7 @@ fixes surfaced by the internal pass plus the two audit artefacts.
   forward tracking quote state (quoted `]` inside a string doesn't
   close the outer bracket) and bracket depth (nested `[` bumps
   depth). Closes
-  `docs/development/issues/2026-04-19-mini-toml-parser-limits.md`.
+  `docs/development/issues/archived/2026-04-19-mini-toml-parser-limits.md`.
 - **`_shk_parse_str_array` defensive advance-guard.** Unexpected
   characters inside array bodies (notably `#` — inline array
   comments remain out of scope) used to stall both inner loops with
@@ -1223,7 +1361,7 @@ fixes surfaced by the internal pass plus the two audit artefacts.
 
 ### Known limitations
 
-- **`docs/development/issues/2026-04-19-mini-toml-parser-limits.md`**
+- **`docs/development/issues/archived/2026-04-19-mini-toml-parser-limits.md`**
   — filed for language-agent review. Surfaced while writing
   `docs/examples/*` — shakti's local mini-TOML parser in
   `src/policy.cyr` doesn't support multi-line array values or

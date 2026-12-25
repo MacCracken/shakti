@@ -206,14 +206,13 @@ fn _shk_path() {
     return "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 }
 
-# stat(path) → mode (i64), or -1 on error. stat buffer is 144 bytes;
-# st_mode is a 4-byte field at offset 24.
+# stat(path) → mode (i64), or -1 on error.
 fn _shk_stat_mode(path) {
-    var buf = alloc(144);
-    var r = syscall(SYS_STAT, path, buf);
+    var buf = alloc(STAT_BUFSZ);
+    var r = sys_stat(path, buf);
     if (r < 0) { return 0 - 1; }
     # mode is 32-bit; zero-extend via load32
-    return load32(buf + 24);
+    return load32(buf + STAT_MODE);
 }
 
 # Regular executable file: S_IFREG and any-user exec bit set.

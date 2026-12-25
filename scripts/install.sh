@@ -114,9 +114,8 @@ if [ "$INSTALL_TMPFILES" -eq 1 ] && [ -d "$TMPFILESDIR" ]; then
 fi
 
 # ── PAM service config ────────────────────
-# Required for a future real-PAM path (blocked on cyrius 5.5.x NSS
-# bootstrap). Installing it now is harmless — the su-shim auth path
-# in 0.2.x doesn't consult PAM. Idempotent overwrite.
+# Informational: passwords are checked by unix_chkpwd (ADR-006), which
+# does not read a per-service file. Idempotent overwrite.
 if [ "$INSTALL_PAM" -eq 1 ]; then
     PAM_TARGET="$SYSCONFDIR/pam.d/shakti"
     if [ -d "$SYSCONFDIR/pam.d" ]; then

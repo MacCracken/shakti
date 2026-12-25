@@ -5,12 +5,15 @@
 # the API contract and the *negative* path: a bogus password must never
 # authenticate, and every backend must return a defined value rather than
 # panicking. The positive path (a correct password → exit 0) is exercised
-# by a root-requiring CI job, not by this harness.
+# by tests/integration/auth.sh, in a user namespace with an /etc of its own.
 #
 # Note: pam_authenticate now forks unix_chkpwd(8) when the helper is
 # present (it is on most systems). Its result therefore depends on the
-# environment, so the assertions below are deliberately environment-
+# environment, so the assertions on it are deliberately environment-
 # independent: they pin the *shape* of the contract, not a fixed code.
+#
+# What shakti does with a helper's answer is tested with stand-ins: programs
+# that accept everything, reject everything, or check what they are sent.
 
 include "src/lib.cyr"
 
@@ -46,6 +49,128 @@ fn t_authenticate_rejects_bogus() {
     assert_eq(r == 1, 0, "bogus password does not authenticate");
 }
 
+# ── what is never an authentication ────────────────────
+
+fn t_empty_password_is_refused() {
+    # A stand-in that accepts everyone, as unix_chkpwd does for an account
+    # with an empty password field.
+    _pam_chkpwd_test = "/usr/bin/true";
+    assert_eq(pam_authenticate("alice", "x"), 1, "control: the stand-in accepts a password");
+    assert_eq(pam_authenticate("alice", ""), 0, "pam_authenticate refuses an empty password");
+    assert_eq(authenticate("alice", ""), 0, "authenticate refuses an empty password");
+    _pam_chkpwd_test = 0;
+
+    assert_eq(_shk_su_verify("/usr/bin/true", "alice", "x"), 1, "control: su accepts a password");
+    assert_eq(_shk_su_verify("/usr/bin/true", "alice", ""), 0, "su refuses an empty password");
+}
+
+fn t_su_refuses_names_that_are_options() {
+    # `su -c true --help` exits 0 without asking for anything.
+    assert_eq(_shk_su_verify("/usr/bin/true", "--help", "x"), 0, "--help is no user");
+    assert_eq(_shk_su_verify("/usr/bin/true", "-", "x"), 0, "- is no user");
+    assert_eq(_shk_su_verify("/usr/bin/true", "", "x"), 0, "an empty name is no user");
+    assert_eq(_shk_su_verify("/usr/bin/true", "a-b", "x"), 1, "control: a dash inside is fine");
+}
+
+fn t_su_reads_the_exit_status() {
+    assert_eq(_shk_su_verify("/usr/bin/false", "alice", "x"), 0, "exit 1 is a rejection");
+    # 127 from the child: nothing was checked, so nobody is let in. The
+    # password goes to a pipe that no su ever reads.
+    assert_eq(_shk_su_verify("/nonexistent/su", "alice", "x"), 0, "a missing su lets nobody in");
+}
+
+# `n` times 'a', as a cstr.
+fn _long_password(n) {
+    var p = alloc(n + 1);
+    memset(p, 97, n);
+    store8(p + n, 0);
+    return p;
+}
+
+fn t_su_password_length() {
+    assert_eq(_shk_su_verify("/usr/bin/true", "alice", _long_password(512)), 1, "512 bytes are sent");
+    assert_eq(_shk_su_verify("/usr/bin/true", "alice", _long_password(513)), 0, "513 are refused");
+    # More than a pipe holds: writing it to a su that exits without reading
+    # used to end the process with SIGPIPE.
+    assert_eq(_shk_su_verify("/usr/bin/true", "alice", _long_password(100000)), 0, "100000 are refused");
+}
+
+# ── what su is sent ────────────────────
+
+# A stand-in su that reads one line and accepts only "correct horse", with
+# the arguments shakti gives the real one.
+fn _write_fake_su(path) {
+    var sh = "#!/bin/sh\nread -r p || exit 3\n"
+        + "[ \"$#\" = 3 ] && [ \"$1\" = -c ] && [ \"$2\" = true ] && [ \"$3\" = alice ] || exit 4\n"
+        + "echo x || exit 5\necho x >&2 || exit 5\n[ \"$p\" = \"correct horse\" ]\n";
+    var fd = sys_open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 448);   # 0700
+    if (fd < 0) { return 0; }
+    var n = strlen(sh);
+    var w = sys_write(fd, sh, n);
+    sys_close(fd);
+    return w == n;
+}
+
+# The two lowest free descriptors, which are what the next pipe gets.
+fn _next_fds() {
+    var a = sys_open("/dev/null", O_RDONLY, 0);
+    var b = sys_open("/dev/null", O_RDONLY, 0);
+    sys_close(a);
+    sys_close(b);
+    return a * 1000 + b;
+}
+
+fn t_su_gets_the_password() {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "/tmp/shakti-fake-su-");
+    str_builder_add_int(sb, sys_getpid());
+    var path = str_data(str_builder_build(sb));
+    sys_unlink(path);
+    assert_eq(_write_fake_su(path), 1, "stand-in su written");
+
+    var fds_before = _next_fds();
+    assert_eq(_shk_su_verify(path, "alice", "correct horse"), 1, "the right password is accepted");
+    assert_eq(_shk_su_verify(path, "alice", "correct hors"), 0, "a prefix of it is not");
+    assert_eq(_shk_su_verify(path, "alice", "wrong"), 0, "a wrong one is not");
+    assert_eq(_next_fds(), fds_before, "both ends of each pipe are closed again");
+
+    # With stdin closed the pipe's read end is fd 0 itself.
+    var keep = sys_dup(0);
+    sys_close(0);
+    var r = _shk_su_verify(path, "alice", "correct horse");
+    if (keep >= 0) { sys_dup2(keep, 0); sys_close(keep); }
+    assert_eq(r, 1, "accepted with stdin closed as well");
+
+    # With stdout closed, /dev/null opens as fd 1 itself. su must still have
+    # one: this su fails when it cannot write.
+    keep = sys_dup(1);
+    sys_close(1);
+    r = _shk_su_verify(path, "alice", "correct horse");
+    if (keep >= 0) { sys_dup2(keep, 1); sys_close(keep); }
+    assert_eq(r, 1, "accepted with stdout closed as well");
+
+    sys_unlink(path);
+}
+
+# ── a verdict that nobody saw ────────────────────
+
+# With SIGCHLD ignored the kernel reaps the helper itself, and there is no
+# exit status to read. That must never count as "exit 0".
+fn t_unobserved_verdict_is_no_authentication() {
+    signal_ignore(SIGCHLD);
+    var su = _shk_su_verify("/usr/bin/true", "alice", "x");
+    _pam_chkpwd_test = "/usr/bin/true";
+    var pam = pam_authenticate("alice", "x");
+    var both = authenticate("alice", "x");
+    _pam_chkpwd_test = 0;
+    signal_default(SIGCHLD);
+
+    assert_eq(su, 0 - SHK_ERR_IO, "su: an unseen exit status is an error");
+    assert_eq(pam, 0, "pam: an unseen exit status is a rejection");
+    assert_eq(both, 0, "authenticate: the same, and no second try through su");
+    assert_eq(_shk_su_verify("/usr/bin/true", "alice", "x"), 1, "control: seen again with the default");
+}
+
 fn main() {
     alloc_init();
 
@@ -54,6 +179,18 @@ fn main() {
     t_pam_unix_available_is_bool();
     t_pam_authenticate_rejects_bogus();
     t_authenticate_rejects_bogus();
+
+    test_group("never an authentication");
+    t_empty_password_is_refused();
+    t_su_refuses_names_that_are_options();
+    t_su_reads_the_exit_status();
+    t_su_password_length();
+
+    test_group("su stand-in");
+    t_su_gets_the_password();
+
+    test_group("unobserved exit status");
+    t_unobserved_verdict_is_no_authentication();
 
     return assert_summary();
 }

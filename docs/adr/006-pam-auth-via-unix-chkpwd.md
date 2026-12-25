@@ -98,5 +98,6 @@ caveats on that narrow path only.
 environment-independent way: a bogus password never returns `1`, and
 `pam_authenticate` returns either `0` (helper present, rejected) or the
 `SHK_ERR_PAM_UNAVAILABLE` seam (helper missing). The positive path (a
-correct password → success) needs known credentials and is left to a
-root-requiring CI job, not the unit harness.
+correct password → success) needs known credentials. Since 0.7.5
+`tests/integration/auth.sh` covers it, in a namespace with a password file
+of its own.

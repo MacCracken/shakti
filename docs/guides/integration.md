@@ -1,15 +1,14 @@
 # Consumer Integration Guide
 
-Shakti publishes both a **single-file bundle** (`dist/shakti.cyr`) for
-drop-in consumption and **individual source modules** for consumers
-that want to pick specific subsystems.
+Shakti publishes a **single-file bundle**, `dist/shakti.cyr`, for drop-in
+consumption.
 
-Three consumers are currently in scope: `argonaut` (init system),
-`agnoshi` (shell `sudo` equivalent), `daimon` (agent privilege
-operations). Ark (package manager) is adding shakti as a dep for its
-privileged operations.
+Three consumers are planned: `argonaut` (init system), `agnoshi` (shell
+`sudo` equivalent) and `daimon` (agent privilege operations). None of them
+uses the bundle yet. `ark` (package manager) does not need it: it runs the
+`shakti` command for its privileged steps.
 
-## Option 1 — Full distribution bundle (recommended)
+## The distribution bundle
 
 Pull `dist/shakti.cyr`. One file, one `include`, no module ordering
 to track. Update when shakti cuts a new tag.
@@ -19,48 +18,34 @@ to track. Update when shakti cuts a new tag.
 ```toml
 [deps.shakti]
 git = "https://github.com/MacCracken/shakti.git"
-tag = "0.6.3"
+tag = "0.7.5"
 modules = ["dist/shakti.cyr"]
 
-# shakti's audit path uses sakshi; Cyrius does not resolve transitive
-# deps, so declare it here too (must match shakti's pinned tag).
-[deps.sakshi]
-git = "https://github.com/MacCracken/sakshi.git"
-tag = "2.3.0"
-modules = ["dist/sakshi.cyr"]
-
 [deps]
-stdlib = [
-    "syscalls", "string", "alloc", "freelist", "fmt", "str", "vec",
-    "io", "fs", "args", "hashmap", "tagged", "process",
-    # NSS group backend (ADR-010). Required only if you enable
-    # `[defaults] nss_groups`; the bundle references these symbols
-    # either way, so include them to build warning-clean (omitting them
-    # is harmless when nss_groups stays off — see the note below).
-    "mmap", "dynlib", "fdlopen",
-]
-# NOTE: the standalone `toml` stdlib module was retired in cyrius 6.2.x
-# (folded into `bayan`). shakti's policy loader is a self-contained
-# mini-TOML parser, so neither shakti nor its consumers need it.
-#
+# What your own code uses. The leaves the bundle needs (`pam`, `grp`,
+# `freelist`, `process`, `fdlopen` and others) come with it:
+# `cyrius deps` reads them from dist/shakti.deps.
+stdlib = ["syscalls", "alloc", "args"]
+
 # NSS NOTE: when `nss_groups` is enabled, shakti loads libc
 # (getgrouplist/getgrgid_r) via the trusted fdlopen helper, which must
 # be installed root-owned at /usr/lib/cyrius/dlopen-helper (cyrius
 # install.sh, run as root). Without it the path fails closed to the
-# /etc/group parser. fdlopen needs mmap + dynlib + fnptr ahead of it in
-# the single-pass include order.
+# /etc/group parser.
 ```
 
-`cyrius distlib` strips `include` directives from the bundle, so
-**the consumer is responsible for declaring the stdlib surface above
-and the sakshi dep** — both are left unresolved in `dist/shakti.cyr`.
-The stdlib list matches shakti's own `[deps] stdlib`; copy it verbatim
-or trim to what your use of shakti actually touches.
+The bundle has the includes it needs, sakshi (for the audit log) among them.
+`cyrius deps` reads shakti's own `cyrius.cyml`, vendors the sakshi tag named
+there into your `lib/`, and pins its commit in your `cyrius.lock`. Declare
+`[deps.sakshi]` yourself only to use another version: yours is taken then, and
+`cyrius deps` says so. A copy of the bundle that `cyrius deps` did not bring
+has no such pin: it compiles with the toolchain's sakshi, which your lock does
+not cover.
 
 ### Consumer source
 
 ```cyrius
-include "dist/shakti.cyr"
+include "lib/shakti.cyr"      # where `cyrius deps` puts it
 
 fn handle_request(user, command_argv) {
     var r = validate_command(command_argv, 4096);
@@ -94,58 +79,13 @@ A working end-to-end example lives at
 as part of shakti's integration test suite, so it's always in sync
 with the current bundle.
 
-## Option 2 — Piecemeal module pickup
+## If you need only one part
 
-If you only need one subsystem (e.g. `validate_command` from
-`src/validate.cyr` but not the PAM shim), list individual files. Order
-matters — each module references symbols defined in earlier modules.
-
-### `cyrius.cyml`
-
-```toml
-[deps.shakti]
-git = "https://github.com/MacCracken/shakti.git"
-tag = "0.6.3"
-modules = [
-    "src/lib.cyr",        # SHK_ERR_* enum + constants (REQUIRED first;
-                          # includes lib/sakshi.cyr + lib/pam.cyr → needs
-                          # [deps.sakshi] and "pam" in [deps].stdlib)
-    "src/validate.cyr",   # validate_username, validate_command, command_matches
-    # "src/caps.cyr"      # capability name↔bit + capset/prctl drop — pull if needed
-    # "src/session.cyr"   # PTY relay + session/keystroke log — pull if needed
-    # "src/lsm.cyr"       # SELinux/AppArmor exec-context — pull if needed
-    "src/env.cyr",        # is_unsafe_env, is_safe_env, sanitize_environment
-    # "src/identity.cyr"  # uid/gid/group lookups — pull if needed
-    # "src/timestamp.cyr" # credential cache — pull if needed
-    # "src/audit.cyr"     # audit_log (uses sakshi_*) — pull if needed
-    # "src/auth.cyr"      # PAM (unix_chkpwd) + su fallback — pull if needed
-    # "src/policy.cyr"    # parse_policy, check_authorization, lint_policy
-    # "src/api.cyr"       # ShaktiConfig / Evaluation / evaluate()
-]
-
-# Required: src/lib.cyr includes lib/sakshi.cyr (see the bundle example
-# above for the full block).
-[deps.sakshi]
-git = "https://github.com/MacCracken/sakshi.git"
-tag = "2.3.0"
-modules = ["dist/sakshi.cyr"]
-```
-
-`src/main.cyr` is never a valid consumer module — it contains the CLI
-entry point with a top-level `syscall(SYS_EXIT)` that would fire
-inside the consumer's `main()`.
-
-### Dependency order (if picking piecemeal)
-
-1. `src/lib.cyr` — constants + error codes. Required first.
-2. `src/validate.cyr` — defines `validate_username` and `command_matches`.
-3. `src/env.cyr` — independent.
-4. `src/identity.cyr` — uses `SHK_ERR_IO` from `lib.cyr`.
-5. `src/timestamp.cyr` — uses `validate_username` from `validate.cyr` + `default_timestamp_dir` from `lib.cyr`.
-6. `src/audit.cyr` — independent.
-7. `src/auth.cyr` — independent.
-8. `src/policy.cyr` — uses `command_matches` from `validate.cyr`, `MAX_COMMAND_LEN_DEFAULT` from `lib.cyr`.
-9. `src/api.cyr` — uses everything above.
+Take the bundle all the same. The files under `src/` include each other by
+their paths in this repo, so naming one of them in `[deps.shakti] modules`
+does not build. What a program does not call costs nothing with
+`CYRIUS_DCE=1`: one that calls only `validate_username` is about 278 KB
+without it and 13 KB with it (cyrius 6.7.24, x86_64).
 
 ## Public API surface
 
@@ -162,8 +102,28 @@ human-readable strings.
 | Policy | `parse_policy(buf, buflen)`, `policy_parse_error(policy)`, `load_policy(path)`, `load_policy_reason(path, out_reason)`, `check_authorization(policy, caller, groups, target, command)`, `lint_policy(policy)` |
 | Timestamp | `check_timestamp(user, ttl_secs)`, `update_timestamp(user)`, `invalidate_timestamp(user)` |
 | Audit | `audit_log(action, caller, target, cmd, ok, reason)` |
-| Auth | `authenticate(username, password)` — falls back to `/usr/bin/su`; real PAM blocked on cyrius NSS bootstrap |
+| Auth | `authenticate(username, password)` — `pam_authenticate` (`unix_chkpwd`, ADR-006), and `su_authenticate` where that helper is missing or cannot be run. See the notes below. |
 | High-level | `ShaktiConfig` (`shakti_config_new`, `cfg_set_*`), `evaluate_with_policy`, `evaluate`, `Evaluation` accessors (`eval_authorized`, `eval_require_auth`, `eval_timestamp_valid`, `eval_resolved_command`, `eval_environment`, `eval_error_msg`) |
+
+Notes on `authenticate`:
+
+- 1 is the only yes. 0 is a rejected password, and a negative value means
+  that nothing could check it. Treat both as a refusal.
+- An empty password is never accepted, not even for an account that has none
+  (since 0.7.5).
+- Do not ignore SIGCHLD in a process that calls it. The kernel then reaps the
+  password helper itself, its answer is lost, and every password is refused.
+  The default is fine, and so is a handler that waits only for its own children.
+- The `su` fallback answers `0 - SHK_ERR_PAM_UNAVAILABLE` when the caller is
+  uid 0, because su asks root for no password (since 0.7.5). It also refuses
+  a password over 512 bytes, as `unix_chkpwd` does.
+
+Note on `audit_log`: it returns 0 whether or not the line reached
+`/var/log/agnos/sudo.log`. The library leaves limits and signals alone, so a
+setuid consumer has to lift the caller's file size limit first, and set
+SIGXFSZ back to its default and unblock it. Otherwise whoever starts it can
+keep it from logging. The `shakti` command does so (`_undo_caller_settings` in
+`src/main.cyr`).
 
 ## Default paths
 
@@ -191,8 +151,16 @@ stale bundle shows up as a test failure locally.
 
 | Shakti | Cyrius toolchain | Notes |
 |---|---|---|
+| 0.7.5 | 6.7.22 or later | Needs `fl_allocator` (6.7.21) and `sys_clock_gettime` (6.7.22). Built and tested with 6.7.24. |
 | 0.2.x | 5.4.11+ | Uses `secret var` (v5.3.5), per-arch `Stat` enum (v5.4.11), hashmap (v5.1.x+) |
 
-Consumers on cyrius < 5.4.11 will hit compile errors on the per-arch
-syscall dispatch. Bump the consumer's toolchain to 5.4.11+ before
-adding shakti as a dep.
+Bump the consumer's toolchain before adding shakti as a dep. With an older
+one every program gets a warning for an undefined function, and one that can
+reach that function does not build:
+
+- `fl_allocator`, missing up to 6.7.20: the environment tables and the group
+  lookups.
+- `sys_clock_gettime`, missing up to 6.7.21: the timestamp cache and the audit
+  log.
+
+`evaluate` and `evaluate_with_policy` reach both.

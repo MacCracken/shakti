@@ -1,7 +1,8 @@
 # session.tcyr — tests for src/session.cyr
 #
-# Pure termios raw-mode flag math (no real tty needed). PTY allocation
-# and the relay are exercised by the unprivileged integration probe
+# Pure termios raw-mode flag math (no real tty needed), the PTY decision, and
+# what the log header says when it cannot be written. PTY allocation and the
+# relay are exercised by the unprivileged integration probe
 # (tests/integration/session_probe + caps-style driver), not here.
 
 include "src/lib.cyr"
@@ -64,6 +65,23 @@ fn t_needs_pty_decision() {
     assert_eq(session_needs_pty(0, 0, 1000), 1, "root->user is lateral → PTY");
 }
 
+# A session whose header cannot be written has no transcript, and shakti
+# refuses to run it. /dev/full answers every write with "disk full".
+fn t_header_says_it_was_not_written() {
+    var full = sys_open("/dev/full", O_WRONLY, 0);
+    assert(full >= 0, "/dev/full opens");
+    assert(session_log_header(full, "u1", "root", "/bin/sh", "pts-3", 1) < 0,
+        "a header that does not fit is an error");
+    sys_close(full);
+    assert(session_log_header(full, "u1", "root", "/bin/sh", "pts-3", 1) < 0,
+        "a closed log is an error");
+
+    var fine = sys_open("/dev/null", O_WRONLY, 0);
+    assert_eq(session_log_header(fine, "u1", "root", "/bin/sh", "", 1), 0, "a header that fits");
+    sys_close(fine);
+    assert_eq(session_log_header(0 - 1, "u1", "root", "/bin/sh", "", 1), 0, "no log, no header");
+}
+
 fn main() {
     alloc_init();
 
@@ -73,6 +91,9 @@ fn main() {
 
     test_group("session_needs_pty decision (ADR-011 TIOCSTI)");
     t_needs_pty_decision();
+
+    test_group("session log header");
+    t_header_says_it_was_not_written();
 
     return assert_summary();
 }

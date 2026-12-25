@@ -4,19 +4,20 @@ version = "${file:VERSION}"
 description = "Shakti — AGNOS privilege escalation tool (PAM authentication, TOML policy, audit logging)"
 license = "GPL-3.0-only"
 language = "cyrius"
-cyrius = "6.7.18"
+cyrius = "6.7.24"
 repository = "https://github.com/MacCracken/shakti"
 
 [build]
 entry = "src/main.cyr"
 output = "build/shakti"
+# Two files that define the same public fn are an error. By default the last
+# one wins with a warning, which is no way to pick a setuid program's code.
+strict = true
 
 [lib]
 # `modules` drives `cyrius distlib`: concatenates these in order into
-# `dist/shakti.cyr`, stripping `include` directives for a self-
-# contained consumer bundle. Order matches src/lib.cyr's includes —
-# forward references are resolved because each module's symbols are
-# defined before any later module references them.
+# `dist/shakti.cyr`. It drops their includes of src/ files and keeps those of
+# lib/. The order is that of src/lib.cyr's includes.
 #
 # src/main.cyr is DELIBERATELY EXCLUDED — it's the CLI entry point
 # (argument parsing, exec drop, interactive password prompt,
@@ -72,7 +73,7 @@ stdlib = [
     # parser: policy.cyr ships its own purpose-built mini-TOML loader
     # (the policy grammar is a deliberate subset — no nested arrays, no
     # inline tables), so the dep is simply dropped rather than swapped
-    # for `bayan`. See docs note below.
+    # for `bayan`.
     "regex",
     "grp",
     "pam",
@@ -83,10 +84,8 @@ stdlib = [
     "fnptr",
     # Real-NSS group dispatch (ADR-010, opt-in via the nss_groups key in the
     # defaults table). fdlopen bootstraps host libc for getgrouplist and
-    # getgrgid_r; it requires mmap + dynlib + fnptr (fnptr already above),
-    # and must follow them in this single-pass include list. Consumers of
-    # dist/shakti.cyr that enable nss_groups must replicate these three in
-    # their own deps stdlib list (see the integration guide).
+    # getgrgid_r; mmap, dynlib and fnptr (above) are what it stands on.
+    # Consumers of dist/shakti.cyr get them through dist/shakti.deps.
     "mmap",
     "dynlib",
     "fdlopen",
@@ -95,10 +94,10 @@ stdlib = [
 # Sakshi — structured, level-filterable logging (the `tracing` layer the
 # Rust original always intended; see src/audit.cyr). Used by audit_log()
 # and init_tracing(). Zero-alloc hot path, fixed stack buffers, no env
-# reads — safe in the setuid post-fork path. Cyrius does not resolve
-# transitive deps, so downstream consumers of dist/shakti.cyr must
-# replicate the shakti dep block alongside it (see README § Dependencies).
+# reads — safe in the setuid post-fork path. `cyrius deps` reads this table
+# in a consumer's project too, so a consumer of dist/shakti.cyr gets this tag
+# without declaring it (see README, Dependencies).
 [deps.sakshi]
 git = "https://github.com/MacCracken/sakshi.git"
-tag = "2.7.0"
+tag = "2.7.1"
 modules = ["dist/sakshi.cyr"]

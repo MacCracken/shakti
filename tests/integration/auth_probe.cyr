@@ -1,0 +1,55 @@
+# auth_probe.cyr — what auth.sh and audit_log.sh cannot do from a shell.
+#
+#   auth-probe ignore-sigchld PROGRAM ARGS...
+#   auth-probe ignore-sigxfsz PROGRAM ARGS...
+#   auth-probe block-sigxfsz PROGRAM ARGS...
+#       run PROGRAM with the signal ignored or blocked, as a caller of shakti
+#       may choose to. (A shell cannot: `trap '' CHLD` is not honoured by all
+#       of them, and none can block a signal.)
+#   auth-probe su USER PASSWORD
+#       print what su_authenticate answers.
+
+include "src/lib.cyr"
+
+var SIGXFSZ = 25;
+
+# Set the signal that `how` names. Negative if it is unknown or refused.
+fn _set_signal(how) {
+    if (streq(how, "ignore-sigchld") == 1) { return signal_ignore(SIGCHLD); }
+    if (streq(how, "ignore-sigxfsz") == 1) { return signal_ignore(SIGXFSZ); }
+    if (streq(how, "block-sigxfsz") == 1) {
+        var set = alloc(8);
+        store64(set, 1 << (SIGXFSZ - 1));
+        return sys_sigprocmask(SIG_BLOCK, set, 0);
+    }
+    return 0 - 1;
+}
+
+fn main() {
+    alloc_init();
+    args_init();
+    if (argc() == 4) {
+        if (streq(argv(1), "su") == 1) {
+            print_num(su_authenticate(argv(2), argv(3)));
+            println("");
+            return 0;
+        }
+    }
+    if (argc() < 3) { return 125; }
+    if (_set_signal(argv(1)) < 0) { return 126; }
+    var n = argc() - 2;
+    var av = alloc((n + 1) * 8);
+    var i = 0;
+    while (i < n) {
+        store64(av + i * 8, argv(i + 2));
+        i = i + 1;
+    }
+    store64(av + n * 8, 0);
+    var envp = alloc(8);
+    store64(envp, 0);
+    sys_execve(argv(2), av, envp);
+    return 127;
+}
+
+var rc = main();
+syscall(SYS_EXIT, rc);

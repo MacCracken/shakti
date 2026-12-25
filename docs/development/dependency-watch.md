@@ -8,38 +8,35 @@ archived at the bottom of this file for reference.
 
 ## Active
 
-### Cyrius toolchain — 5.4.11
+### Cyrius toolchain
 
-Shakti pins `cyrius = "5.4.11"` in `cyrius.cyml`. Upgrades are
-tracked in the Changed section of the project CHANGELOG with a
-per-version rundown of relevant upstream work. Two open upstream
-items are load-bearing for shakti:
+The pin is `[package].cyrius` in `cyrius.cyml`, and nowhere else. Upgrades
+are in the CHANGELOG, each with the upstream work that touches shakti.
 
-| Cyrius milestone | Affects shakti | Status |
+What shakti waits for or works around:
+
+| Cyrius | Affects shakti | Status |
 |---|---|---|
-| NSS dispatch bootstrap | Unblocks bite 2b (`getgrouplist` via `dlopen` for LDAP/sssd **group** resolution). Auth-side real PAM is already shipped via `unix_chkpwd` (ADR-006), so it no longer depends on this. | Blocked on setuid-safe helper-trust model; smoke-probe before committing. |
-| `cyrius build --strict` (v5.4.12+) | Escalates `undefined function` warnings to hard errors — would catch a category of bugs shakti's current dead-code warnings mask. | Queued. |
+| `lib/pam.cyr` runs `unix_chkpwd` with `nullok` | The helper then accepts the empty password for an account that has none. shakti refuses an empty password itself (`pam_authenticate`, `su_authenticate`), so nothing gets through. | Changed upstream in 6.8.0; shakti's own check stays. |
+| `lib/grp.cyr` keeps the text of `/etc/group` on the default allocator | A caller that resets its allocator was answered from a stale block. | Worked around by `_identity_grp_load` in `src/identity.cyr`. Fixed upstream in 6.8.1: drop the function when the pin gets there. |
+
+Done: `getgrouplist` through a trusted `fdlopen` helper (6.1.29; ADR-010),
+and undefined functions are build errors where they can be reached.
+`[build] strict` also makes one public function defined in two files an
+error, and shakti sets it since 0.7.5.
 
 ### Linux syscall ABI
 
-`lib/syscalls_x86_64_linux.cyr` (auto-included via `lib/syscalls.cyr`)
-supplies `SYS_OPEN`, `SYS_STAT`, `SYS_IOCTL`, etc. Shakti also
-hand-declares x86_64-only syscalls the stdlib doesn't expose
-(`SYS_LSTAT = 6`, `SYS_READLINK = 89`, `SYS_CLOCK_GETTIME = 228`,
-`SYS_CLOSE_RANGE = 436`) in `src/timestamp.cyr` and `src/main.cyr`.
+Numbers, flags, structure offsets and wrappers come from the stdlib
+(`lib/syscalls.cyr` and what it includes), one set per architecture. shakti
+declares what the stdlib does not have: `SYS_CLOSE_RANGE = 436`, `O_PATH`,
+`SYS_SETRLIMIT`, `RLIMIT_FSIZE` and `SIGXFSZ` in `src/main.cyr`, `O_NOCTTY` and
+`SIGWINCH` in `src/session.cyr`, `ELOOP`, `CLOCK_REALTIME` and the file type
+bits in `src/timestamp.cyr`, and the `prctl` options in `src/caps.cyr`.
+`SYS_SETRLIMIT` is 160 on x86_64 and 164 on aarch64. The others have the same
+value on both.
 
-These are stable forever under Linus's "no breaking userspace" rule.
-The portability gap is cross-arch: aarch64 cross-build would need
-these remapped. If cross-arch support becomes a requirement, migrate
-to cyrius's per-arch `SysNr` enum (v5.4.11 expanded it significantly)
-or add a shakti-side arch selector mirroring cyrius's
-`lib/syscalls.cyr` pattern.
-
-`src/caps.cyr` (ADR-007) hand-declares `SYS_CAPGET = 125` /
-`SYS_CAPSET = 126` (x86_64; aarch64 is 90/91). Same cross-arch caveat.
-
-`src/session.cyr` (ADR-008) hand-declares `SYS_POLL = 7` (x86_64; aarch64
-has no `poll`, uses `ppoll = 73`) and the PTY/termios ioctls
+`src/session.cyr` (ADR-008) declares the PTY and termios ioctls
 (`TIOCGPTN`/`TIOCSPTLCK`/`TIOCSCTTY`/`TIOCGWINSZ`/`TIOCSWINSZ`,
 `TCGETS`/`TCSETS`). ioctl numbers and the termios struct layout
 (`c_lflag @12`, `c_cc @17`) are a stable kernel ABI; cross-arch is the
@@ -64,8 +61,9 @@ it. Ambient capabilities require Linux ≥ 4.3; `CAP_BPF`/`CAP_PERFMON`/
 newline-terminated). The format is stable back to V7 Unix. Risk
 surface: any distro that stops maintaining `/etc/group` entries
 (pure NSS deployments — LDAP only, no files backend). Those
-deployments need the NSS-via-`dlopen` path that's blocked on cyrius
-5.5.x.
+deployments turn on `[defaults] nss_groups` (ADR-010), which asks libc
+for the groups. A target user's primary group still comes from
+`/etc/passwd`.
 
 ### `unix_chkpwd(8)` helper
 
@@ -85,27 +83,31 @@ When `unix_chkpwd` is absent or unusable, auth falls through to
 2. Run `-c true` (succeed-or-fail with zero arg side-effects).
 3. Exit 0 iff password matched the user's.
 
-All three are POSIX-ish stable. util-linux `su(1)` and GNU coreutils
+The third does not hold for uid 0, which su does not ask for a password, nor
+for a name that su reads as an option (`--help` exits 0). `su_authenticate`
+refuses both since 0.7.5.
+
+Otherwise all three are POSIX-ish stable. util-linux `su(1)` and GNU coreutils
 `su(1)` both satisfy them today. Failure mode: a distro replaces
 `su` with one that prompts interactively instead of reading stdin
 (e.g. a `doas`-symlinked variant). Low probability, and now reached only
-on systems lacking `unix_chkpwd`, but tracked here.
+where `unix_chkpwd` is missing or cannot be run, but tracked here.
 
 ### PAM service config (`etc/pam.d/shakti`)
 
 Informational under the `unix_chkpwd` backend — the helper consults
 `pam_unix.so`'s `/etc/shadow` directly and does not read a per-service
 stack. It would become load-bearing only under a future dlopen-libpam
-backend (blocked on the NSS/helper-trust model). No current drift risk.
+backend, which shakti does not plan: it would run PAM's modules inside the
+setuid process. No current drift risk.
 
 ### TOML policy format
 
-`src/policy.cyr` implements a mini-TOML parser (the stdlib parser
-recognises `[[array]]` but not `[table]` sections, which the
-sudoers schema needs for `[defaults]`). TOML 1.0 format is frozen.
-Risk: if the sudoers schema ever wants TOML features the mini-parser
-doesn't support (inline tables, datetimes, multi-line strings),
-rework needed.
+`src/policy.cyr` has its own parser, because the policy format is a small
+subset of TOML on purpose: what is outside of it refuses the policy. TOML 1.0
+is frozen. Should the policy ever need more of it (inline tables, dates,
+multi-line strings), the stdlib's `bayan` parses the whole language; the
+checks of keys and types would stay shakti's.
 
 ## Resolved
 
@@ -122,9 +124,8 @@ Historical entries for reference:
   (unmaintained). **Resolved 2026-04-17** by the cyrius port —
   shakti no longer uses the `users` crate.
 - `pam` 0.7.0 — the only path to `users`. **Resolved 2026-04-17** —
-  PAM is stubbed in the cyrius port; the su shim has no crate
-  dependency. Real PAM re-enablement via `dlopen("libpam.so.0")`
-  will not pull Rust crates.
+  the port had no PAM at first, and since 0.4.2 it asks
+  `unix_chkpwd(8)` (ADR-006). Neither needs a crate.
 
 ## Review cadence
 

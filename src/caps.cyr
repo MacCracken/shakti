@@ -7,13 +7,7 @@
 #
 # Capability bit numbers are a stable kernel ABI; values verified against
 # <linux/capability.h> (CAP_LAST_CAP = 40 as of Linux 6.x). prctl/capset
-# constants verified against <linux/prctl.h> and asm/unistd_64.h.
-
-# ── Syscall numbers (x86_64) ────────────────────
-# Not in the stdlib syscall tables; defined locally, as timestamp.cyr
-# does for SYS_LSTAT. (aarch64: capget=90, capset=91.)
-var SYS_CAPGET = 125;
-var SYS_CAPSET = 126;
+# constants verified against <linux/prctl.h> and <linux/capability.h>.
 
 # ── prctl options / capset version ────────────────────
 var PR_SET_KEEPCAPS = 8;
@@ -222,7 +216,7 @@ fn caps_capset(mask) {
     store32(data + 12, hi);
     store32(data + 16, hi);
     store32(data + 20, hi);
-    return syscall(SYS_CAPSET, hdr, data);
+    return sys_capset(hdr, data);
 }
 
 # Read the calling thread's current EFFECTIVE capability set via
@@ -235,7 +229,7 @@ fn caps_capget_effective() {
     store32(hdr + 4, 0);                 # pid 0 = calling thread
     var data = alloc(24);
     if (data == 0) { return 0 - 1; }
-    if (syscall(SYS_CAPGET, hdr, data) < 0) { return 0 - 1; }
+    if (sys_capget(hdr, data) < 0) { return 0 - 1; }
     var lo = load32(data + 0) & 4294967295;     # data[0].effective
     var hi = load32(data + 12) & 4294967295;    # data[1].effective
     return (hi << 32) | lo;

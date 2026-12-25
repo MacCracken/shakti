@@ -1,7 +1,15 @@
 # Shakti Mini-TOML Parser Limits
 
-**Status**: **resolved in shakti 0.2.1** (2026-04-20). Case 1
-(multi-line arrays) closed by porting cyrius v5.4.17's canonical
+**Status**: **closed**. Case 1 was resolved in shakti 0.2.1 (2026-04-20) and case 2 in
+shakti 0.7.4 (2026-12-10); case 3 is out of the policy schema's scope (see *Non-goals*).
+Checked again on cyrius 6.7.24 and archived with shakti 0.7.5: `tests/tcyr/policy.tcyr` holds
+case 1 (`t_multiline_array_parses`, `t_multiline_array_empty`, `t_multiline_array_with_deny`) and
+case 2 (`t_comments_inside_a_list`, `t_comment_after_array_is_not_a_key`). For case 3,
+`t_triple_quotes` holds what happens instead: as the value of a key a `"""` string refuses the
+policy, and in a list it is the same text between two empty strings, which match nothing.
+`docs/examples/README.md` says what is supported under *Formatting limits*.
+
+**0.2.1** closed case 1 (multi-line arrays) by porting cyrius v5.4.17's canonical
 algorithm from `lib/toml.cyr` into `src/policy.cyr:parse_policy`.
 Case 3 (triple-quoted strings) deferred indefinitely.
 

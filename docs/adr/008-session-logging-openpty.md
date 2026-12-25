@@ -6,7 +6,7 @@ Accepted (2026-06-01)
 
 ## Context
 
-Shakti's audit trail records *that* a command was authorized and run
+Shakti's audit trail records *that* a command was authorized
 (caller, target, command, capabilities — see ADR-006/007), but not *what
 happened* during the session. For interactive privileged commands (a root
 shell, `vipw`, a database console) operators and auditors want an I/O
@@ -76,6 +76,13 @@ caller, target, resolved command, tty), the raw **output** stream
 status, wall-clock duration). v1 logs the output direction only; input
 (keystroke) capture is deferred — it is the more sensitive half
 (passwords typed into the child) and warrants its own redaction design.
+
+Since 0.7.5 a header that cannot be written refuses the command, as a log
+that cannot be created does. Before, the command ran without a transcript.
+On stderr the two refusals differ: a log that cannot be created gives an
+audit line with `STATUS=DENIED`. The header is written after the audit line,
+which therefore says `STATUS=ALLOWED`, and no second line follows (roadmap,
+*The record of a command*).
 
 ### Terminal handling
 

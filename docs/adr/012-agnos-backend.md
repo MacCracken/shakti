@@ -240,9 +240,9 @@ One source tree with a target arm per file:
 
 The Linux-only bodies sit inside `#ifndef CYRIUS_TARGET_AGNOS`. An `#ifdef`
 that returns early is not enough: the rest of the function still compiles and
-still needs the missing syscalls. `timestamp.cyr`'s own `SYS_LSTAT` and
-`SYS_READLINK`, which replace agnos's numbers today, go inside the same
-guard. The codec, the policy loader and the status mapping are pure
+still needs the missing syscalls. (`timestamp.cyr` had its own `SYS_LSTAT`
+and `SYS_READLINK`, which replaced agnos's numbers; since 0.7.5 it uses the
+stdlib's.) The codec, the policy loader and the status mapping are pure
 functions, so the host suite covers them; a wrong agnos return convention
 does not show up in a host test any other way.
 

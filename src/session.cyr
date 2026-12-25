@@ -11,16 +11,12 @@
 # <termios.h>, <asm-generic/termbits.h> on Linux x86_64.
 
 # ── ioctl numbers ────────────────────
-var SYS_POLL = 7;               # x86_64 poll(2); not in the stdlib enum
 var POLLIN = 1;
 var POLLERR = 8;
 var POLLHUP = 16;
-var EINTR_ERRNO = 4;            # poll returns -EINTR on signal delivery
 
 # SIGWINCH live-resize handling via signalfd (no handler/restorer needed).
 var SIGWINCH = 28;
-var SFD_CLOEXEC_FLAG = 524288;
-var SFD_NONBLOCK_FLAG = 2048;
 var SIGINFO_SIZE = 128;         # sizeof(struct signalfd_siginfo)
 
 var TCGETS = 21505;             # 0x5401  — get termios
@@ -31,7 +27,7 @@ var TIOCSCTTY = 21518;          # 0x540E  — set controlling tty
 var TIOCGWINSZ = 21523;         # 0x5413  — get window size
 var TIOCSWINSZ = 21524;         # 0x5414  — set window size
 
-# open(2) flag the stdlib enum doesn't expose (O_RDWR/O_NONBLOCK do).
+# open(2) flag the stdlib does not name.
 var O_NOCTTY = 256;             # don't acquire controlling tty on open
 
 # ── termios layout (asm-generic/termbits.h, Linux x86_64) ──
@@ -60,7 +56,7 @@ var CS8_FLAG = 48;
 # Open a new PTY master. Returns the master fd, or a negative value on
 # error. O_NOCTTY so opening the master never makes it our ctty.
 fn session_openpt() {
-    return syscall(SYS_OPEN, "/dev/ptmx", O_RDWR | O_NOCTTY, 0);
+    return sys_open("/dev/ptmx", O_RDWR | O_NOCTTY, 0);
 }
 
 # Unlock the slave side of `master` (TIOCSPTLCK with 0). Must be called
@@ -69,7 +65,7 @@ fn session_unlock(master) {
     var zero = alloc(4);
     if (zero == 0) { return 0 - 1; }
     store32(zero, 0);
-    return syscall(SYS_IOCTL, master, TIOCSPTLCK, zero);
+    return sys_ioctl(master, TIOCSPTLCK, zero);
 }
 
 # Resolve the slave device path ("/dev/pts/N") for `master`. Returns a
@@ -77,7 +73,7 @@ fn session_unlock(master) {
 fn session_slave_path(master) {
     var ptn = alloc(4);
     if (ptn == 0) { return 0; }
-    if (syscall(SYS_IOCTL, master, TIOCGPTN, ptn) < 0) { return 0; }
+    if (sys_ioctl(master, TIOCGPTN, ptn) < 0) { return 0; }
     var n = load32(ptn);
     var sb = str_builder_new();
     str_builder_add_cstr(sb, "/dev/pts/");
@@ -91,17 +87,17 @@ fn session_open_slave(master) {
     if (session_unlock(master) < 0) { return 0 - 1; }
     var path = session_slave_path(master);
     if (path == 0) { return 0 - 1; }
-    return syscall(SYS_OPEN, path, O_RDWR | O_NOCTTY, 0);
+    return sys_open(path, O_RDWR | O_NOCTTY, 0);
 }
 
 # ── termios helpers ────────────────────
 
 # Read fd's termios into buf (must be >= TERMIOS_SIZE). Returns the
 # ioctl result (>= 0 on success).
-fn session_tty_get(fd, buf) { return syscall(SYS_IOCTL, fd, TCGETS, buf); }
+fn session_tty_get(fd, buf) { return sys_ioctl(fd, TCGETS, buf); }
 
 # Apply buf as fd's termios immediately. Returns the ioctl result.
-fn session_tty_set(fd, buf) { return syscall(SYS_IOCTL, fd, TCSETS, buf); }
+fn session_tty_set(fd, buf) { return sys_ioctl(fd, TCSETS, buf); }
 
 # Fill `dst` (>= TERMIOS_SIZE) from a copy of `src` with raw-mode flags
 # applied: no canonical processing, echo, signals, output post-processing
@@ -140,8 +136,8 @@ fn _session_full_write(fd, buf, n) {
 fn session_copy_winsize(from_fd, to_fd) {
     var ws = alloc(8);   # struct winsize = 4x u16
     if (ws == 0) { return 0 - 1; }
-    if (syscall(SYS_IOCTL, from_fd, TIOCGWINSZ, ws) < 0) { return 0; }
-    syscall(SYS_IOCTL, to_fd, TIOCSWINSZ, ws);
+    if (sys_ioctl(from_fd, TIOCGWINSZ, ws) < 0) { return 0; }
+    sys_ioctl(to_fd, TIOCSWINSZ, ws);
     return 0;
 }
 
@@ -156,7 +152,7 @@ fn _session_sigwinch_fd() {
     if (set == 0) { return 0 - 1; }
     store64(set, 1 << (SIGWINCH - 1));
     sys_sigprocmask(SIG_BLOCK, set, 0);
-    return sys_signalfd(0 - 1, set, SFD_CLOEXEC_FLAG | SFD_NONBLOCK_FLAG);
+    return sys_signalfd(0 - 1, set, SFD_CLOEXEC | SFD_NONBLOCK);
 }
 
 # Is the slave tty's ECHO bit currently set? Queried from the master fd
@@ -168,7 +164,7 @@ fn _session_sigwinch_fd() {
 fn _session_slave_echo_on(master) {
     var t = alloc(TERMIOS_SIZE);
     if (t == 0) { return 0; }
-    if (syscall(SYS_IOCTL, master, TCGETS, t) < 0) { return 0; }
+    if (sys_ioctl(master, TCGETS, t) < 0) { return 0; }
     if ((load32(t + 12) & ECHO_FLAG) != 0) { return 1; }
     return 0;
 }
@@ -226,7 +222,7 @@ fn session_relay(master, logfd, inlogfd) {
         if (pr < 0) {
             # Re-poll on signal interruption; bail on any other error so we
             # never spin.
-            if (pr == 0 - EINTR_ERRNO) { continue; }
+            if (pr == 0 - EINTR) { continue; }
             return 0 - 1;
         }
 
@@ -292,6 +288,7 @@ fn session_relay(master, logfd, inlogfd) {
 
 # Write the session-log header. Format (one line):
 #   === shakti session <ts> caller=<c> target=<t> tty=<tty> cmd=<cmd> ===
+# Returns 0, or a negative value if it could not be written whole.
 fn session_log_header(logfd, caller, target, command, tty, start_secs) {
     if (logfd < 0) { return 0; }
     var sb = str_builder_new();
@@ -308,8 +305,7 @@ fn session_log_header(logfd, caller, target, command, tty, start_secs) {
     str_builder_add_cstr(sb, command);
     str_builder_add_cstr(sb, " ===\n");
     var s = str_builder_build(sb);
-    _session_full_write(logfd, str_data(s), str_len(s));
-    return 0;
+    return _session_full_write(logfd, str_data(s), str_len(s));
 }
 
 # Write the session-log footer with exit status and wall-clock duration.

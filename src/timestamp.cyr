@@ -11,16 +11,8 @@
 #   - Per-TTY filenames isolate credentials by session.
 
 # ── Linux-specific constants ────────────────────
-# Not in stdlib's OpenFlag enum; Linux x86_64 value.
-var O_NOFOLLOW = 131072;  # 0o400000
-
-# Linux x86_64 syscall numbers not exposed by cyrius stdlib's SysNr
-# enum (as of 5.4.11). Shakti is x86_64-Linux-only today; aarch64
-# cross-build would need these remapped via cyrius's per-arch peer
-# files or a shakti-side arch selector.
-var SYS_LSTAT = 6;
-var SYS_READLINK = 89;
-var SYS_CLOCK_GETTIME = 228;
+# Only what the stdlib does not name. Open flags, syscall wrappers and the
+# stat layout come from it, because their values differ per architecture.
 var CLOCK_REALTIME = 0;
 
 # Errno constants. open(2) with O_NOFOLLOW returns -ELOOP when the
@@ -28,10 +20,6 @@ var CLOCK_REALTIME = 0;
 # signal. Any other negative return is a generic I/O error (EACCES,
 # ENOENT, EMFILE, …) and should not be conflated with symlink reject.
 var ELOOP = 40;
-
-# Mtime offset inside the x86_64 stat buffer (not in cyrius's Stat
-# enum — it exposes MODE / UID / GID / SIZE / NLINK / BUFSZ).
-var STAT_MTIME_OFF = 88;
 
 # File mode bits (not in cyrius stdlib)
 var S_IFMT = 61440;    # 0o170000
@@ -46,7 +34,7 @@ fn _shk_now_secs() {
     var ts = alloc(16);
     store64(ts, 0);
     store64(ts + 8, 0);
-    var r = syscall(SYS_CLOCK_GETTIME, CLOCK_REALTIME, ts);
+    var r = sys_clock_gettime(CLOCK_REALTIME, ts);
     if (r < 0) { return 0; }
     return load64(ts);
 }
@@ -57,7 +45,7 @@ fn _shk_now_secs() {
 # Returns the sanitized suffix (e.g., "pts-3") or an empty cstr if no TTY.
 fn _shk_tty_session() {
     var buf = alloc(256);
-    var n = syscall(SYS_READLINK, "/proc/self/fd/0", buf, 255);
+    var n = sys_readlink("/proc/self/fd/0", buf, 255);
     if (n <= 0) { return ""; }
     if (n > 255) { n = 255; }
     store8(buf + n, 0);
@@ -121,9 +109,9 @@ fn _shk_ensure_ts_dir() {
     # whatever the symlink target happens to be. `check_timestamp`
     # already uses LSTAT for the timestamp file itself; same rule
     # applies to the enclosing directory. Kernel-enforced via
-    # SYS_LSTAT — no TOCTOU between check and use for the link
+    # lstat — no TOCTOU between check and use for the link
     # bit because the reject happens before any write.
-    var r = syscall(SYS_LSTAT, dir, stbuf);
+    var r = sys_lstat(dir, stbuf);
     if (r < 0) {
         # mkdir -p (parent assumed to exist; for /var/run it will)
         var mr = sys_mkdir(dir, 448);  # 0o700
@@ -149,7 +137,7 @@ fn _shk_ensure_ts_dir() {
 fn check_timestamp(user, ttl_secs) {
     var path = timestamp_path(user);
     var stbuf = alloc(STAT_BUFSZ);
-    var r = syscall(SYS_LSTAT, path, stbuf);
+    var r = sys_lstat(path, stbuf);
     if (r < 0) { return 0; }
 
     var mode = load32(stbuf + STAT_MODE);
@@ -161,7 +149,7 @@ fn check_timestamp(user, ttl_secs) {
     var uid = load32(stbuf + STAT_UID);
     if (uid != 0) { return 0; }
 
-    var mtime = load64(stbuf + STAT_MTIME_OFF);
+    var mtime = load64(stbuf + STAT_MTIME);
     var now = _shk_now_secs();
     if (now == 0) { return 0; }
     if (mtime + ttl_secs > now) { return 1; }
@@ -181,7 +169,7 @@ fn update_timestamp(user) {
 
     var path = timestamp_path(user);
     var flags = O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW;
-    var fd = syscall(SYS_OPEN, path, flags, 384);  # 0o600
+    var fd = sys_open(path, flags, 384);  # 0o600
     if (fd == 0 - ELOOP) { return SHK_ERR_SYMLINK; }
     if (fd < 0) { return SHK_ERR_IO; }
     sys_close(fd);
@@ -198,7 +186,7 @@ fn invalidate_timestamp(user) {
 
     var path = timestamp_path(user);
     var stbuf = alloc(STAT_BUFSZ);
-    var r = syscall(SYS_LSTAT, path, stbuf);
+    var r = sys_lstat(path, stbuf);
     if (r < 0) { return SHK_OK; }  # already absent
 
     var mode = load32(stbuf + STAT_MODE);

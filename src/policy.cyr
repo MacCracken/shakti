@@ -1,8 +1,8 @@
 # policy.cyr — TOML policy loading, authorization, linting
 #
-# Port of rust-old/src/policy.rs. Uses a local mini-TOML parser because
-# the stdlib parser recognises `[[array]]` but not `[table]` sections,
-# which the sudoers schema relies on for `[defaults]`.
+# Port of rust-old/src/policy.rs. The parser is shakti's own: the policy
+# format is a small subset of TOML on purpose, and a policy with anything
+# else in it is refused. (The stdlib's `bayan` parses the whole of TOML.)
 #
 # Data model (heap-allocated with manual offsets, patra-style):
 #   Policy      { defaults: *Defaults; rules: *vec<*Rule>; error: cstr or 0 }
@@ -715,7 +715,7 @@ fn load_policy(path) {
 fn load_policy_reason(path, out_reason) {
     store64(out_reason, 0);
     var stbuf = alloc(STAT_BUFSZ);
-    var r = syscall(SYS_STAT, path, stbuf);
+    var r = sys_stat(path, stbuf);
     if (r < 0) { return 0; }
 
     var mode = load32(stbuf + STAT_MODE);
@@ -754,7 +754,7 @@ fn load_policy_reason(path, out_reason) {
 # the rule it loses may be the one that denies.
 fn _shk_load_fragments(policy, dir_cstr) {
     var dstat = alloc(STAT_BUFSZ);
-    var r = syscall(SYS_STAT, dir_cstr, dstat);
+    var r = sys_stat(dir_cstr, dstat);
     if (r < 0) { return 0; }
     var dmode = load32(dstat + STAT_MODE);
     if ((dmode & S_IFMT) != S_IFDIR) { return 0; }
@@ -776,7 +776,7 @@ fn _shk_load_fragments(policy, dir_cstr) {
             var fpath = str_data(full);
             # Verify fragment file is root-owned, not world-writable
             var fstat = alloc(STAT_BUFSZ);
-            if (syscall(SYS_STAT, fpath, fstat) >= 0) {
+            if (sys_stat(fpath, fstat) >= 0) {
                 var fmode = load32(fstat + STAT_MODE);
                 var fuid = load32(fstat + STAT_UID);
                 if (fuid == 0) {

@@ -5,8 +5,9 @@ mmap
 dynlib
 fdlopen
 str
-io
 hashmap
+freelist
 grp
+process
 fs
 syscalls

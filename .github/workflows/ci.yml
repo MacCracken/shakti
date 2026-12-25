@@ -28,8 +28,11 @@ jobs:
           # $HOME/.cyrius/{bin,lib} snapshot (and the cybs/cycc binaries).
           CYRIUS_VERSION="$(grep '^cyrius = ' cyrius.cyml | head -1 | sed 's/cyrius = "\(.*\)"/\1/')"
           echo "Installing Cyrius $CYRIUS_VERSION"
-          curl -sSf https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh | \
-            CYRIUS_VERSION="$CYRIUS_VERSION" sh
+          # Download first, then run: piped into `sh`, a failed download is
+          # an empty script that exits 0.
+          curl -sSf --retry 5 --retry-all-errors -o "$RUNNER_TEMP/install.sh" \
+            https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh
+          CYRIUS_VERSION="$CYRIUS_VERSION" sh "$RUNNER_TEMP/install.sh"
           echo "$HOME/.cyrius/bin" >> "$GITHUB_PATH"
 
       - name: Resolve dependencies
@@ -105,8 +108,8 @@ jobs:
           echo "$out" | grep -q "$VER" || { echo "shakti --version missing VERSION ($VER)"; exit 1; }
 
       - name: Regenerate dist bundle
-        # `dist/shakti.cyr` is the consumer-included bundle (argonaut /
-        # agnoshi / daimon). It's checked in so consumers can `git`-pin
+        # `dist/shakti.cyr` is the bundle that library consumers include.
+        # It's checked in so consumers can `git`-pin
         # without running our build first. CLAUDE.md flags any drift as
         # a commit-blocker; this step is the canonical enforcement.
         run: |
@@ -188,8 +191,16 @@ jobs:
           scan() {
             local label="$1"; shift
             local pat="$1"; shift
-            local hits
-            hits=$(grep -rn "$pat" src/ 2>/dev/null | awk -F: '
+            local found hits rc=0
+            # Extended patterns. grep answers 1 for "nothing found" and 2
+            # for a pattern it cannot read, which must not pass as clean.
+            found=$(grep -rnE "$pat" src/) || rc=$?
+            if [ "$rc" -gt 1 ]; then
+              echo "FAIL: $label (the scan did not run)"
+              FAIL=1
+            fi
+            if [ -z "$found" ]; then return 0; fi
+            hits=$(printf '%s\n' "$found" | awk -F: '
               { line=$3; for(i=4;i<=NF;i++) line=line":"$i;
                 sub(/^[[:space:]]+/,"",line);
                 if (substr(line,1,1) != "#") print $1":"$2":"line }')

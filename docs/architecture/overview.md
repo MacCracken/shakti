@@ -29,7 +29,7 @@ User space (untrusted)
 [Authorization engine]     -- per-user/group/command rules with deny-first eval
   |
   v
-[Authentication]           -- real PAM via unix_chkpwd(8) (ADR-006), rate-limited to 3 attempts; /usr/bin/su only as a helper-missing fallback
+[Authentication]           -- real PAM via unix_chkpwd(8) (ADR-006), rate-limited to 3 attempts; /usr/bin/su only where that helper is missing or cannot be run
   |
   v
 [Timestamp cache]          -- per-TTY, root-owned, symlink-resistant, O_NOFOLLOW
@@ -56,6 +56,8 @@ As a setuid-root binary, Shakti is a high-value attack target. The security desi
 | Signal interruption during auth | SIGINT/SIGTSTP/SIGQUIT masked during authentication |
 | Password exposure in memory | `secret var pbuf[1024]` (cyrius v5.3.5) — compiler-synthesised zeroise on every return path of `_prompt_and_authenticate`, plus explicit `memset` between attempts |
 | Password echo on terminal | termios `ECHO` bit cleared via `TCSETS`, original saved and restored |
+| A caller that ignores SIGCHLD to hide how a child ended | SIGCHLD is set back to its default first; an exit status that nobody saw is a failure, never a success |
+| A caller whose file size limit keeps a command out of the logs | The limit is lifted for shakti's own files and given back to the command; where it cannot be lifted, SIGXFSZ ends shakti at the log, before the command starts |
 | Path traversal in usernames | `/`, `..`, null byte, empty rejection in `validate_username` |
 | Policy file tampering | Root-ownership check (stat uid == 0), world-writable mode bit rejected |
 | Group membership resolution | `/etc/group` parsing in `src/identity.cyr` (local files) by default. Real NSS — LDAP / sssd / nscd via libc `getgrouplist(3)` / `getgrgid_r(3)` through the trusted `fdlopen` helper — is opt-in via `[defaults] nss_groups` (ADR-010, shipped 0.6.4), with a fail-safe fallback to the files parser. (Auth-side NSS already works via `unix_chkpwd`, ADR-006.) |
@@ -63,6 +65,7 @@ As a setuid-root binary, Shakti is a high-value attack target. The security desi
 ## Authentication Flow
 
 ```
+0. Undo the signal settings and the file size limit that the caller chose
 1. Parse CLI args
 2. Get caller identity (real UID, not effective)
 3. Resolve caller's groups by parsing `/etc/group` (`src/identity.cyr`)
@@ -72,9 +75,11 @@ As a setuid-root binary, Shakti is a high-value attack target. The security desi
    a. Mask SIGINT/SIGTSTP/SIGQUIT
    b. Prompt for password (termios ECHO cleared)
    c. `authenticate(user, password)` — `pam_authenticate` forks
-      `unix_chkpwd(8)` (ADR-006) to verify against `/etc/shadow`; only
-      if the helper is missing does it return `SHK_ERR_PAM_UNAVAILABLE`
-      and fall through to `su_authenticate` (`/usr/bin/su -c true`)
+      `unix_chkpwd(8)` (ADR-006) to verify against `/etc/shadow`. If the
+      helper is missing or cannot be run, or the pipe or the fork for it
+      fails, it answers `0 - SHK_ERR_PAM_UNAVAILABLE`, and
+      `su_authenticate` (`/usr/bin/su -c true`) is asked instead. A
+      password that the helper rejects is not tried again
    d. `memset(&pbuf, 0, PW_BUF_CAP)` between attempts;
       `secret var` zeroise fires on every function-return path
    e. Restore signal mask
@@ -177,8 +182,10 @@ log_input = true                             # also capture keystrokes
   `<ts>-<caller>-<pid>.log`, mode `0600`. The directory **must be
   root-owned and not group/other-writable** (same trust check as the
   policy file, opened TOCTOU-safe); shakti refuses to run (fail closed) if
-  a requested log cannot be created securely. The audit record carries
-  `SESSION_LOG=on|off ; INPUT_LOG=on|off`.
+  a requested log cannot be created securely, or its header cannot be
+  written (a full disk). The audit record carries
+  `SESSION_LOG=on|off ; INPUT_LOG=on|off`. That line is written before the
+  header, so for a session refused for its header it says `STATUS=ALLOWED`.
 - The output transcript records the **output** stream (everything the
   command displayed, including echoed keystrokes). Terminal resizes are
   propagated live (SIGWINCH), so full-screen apps reflow.
@@ -272,7 +279,7 @@ Files in `include_dir` (e.g., `/etc/agnos/sudoers.d/*.toml`) are loaded in lexic
 | `identity.cyr` | ✓ | `/etc/passwd` / `/etc/group` lookups (uid → name, name → uid, group membership, supplementary GID vector) |
 | `timestamp.cyr` | ✓ | Credential caching with per-TTY isolation and tamper detection |
 | `audit.cyr` | ✓ | File-locked audit trail (`/var/log/agnos/sudo.log`) plus structured, level-filterable logging via sakshi (ALLOWED→INFO, DENIED/failure→WARN) |
-| `auth.cyr` | ✓ | Real PAM auth via `unix_chkpwd(8)` (ADR-006); `/usr/bin/su` as helper-missing fallback |
+| `auth.cyr` | ✓ | Real PAM auth via `unix_chkpwd(8)` (ADR-006); `/usr/bin/su` where that helper is missing or cannot be run |
 | `caps.cyr` | ✓ | Linux capability name↔bit table + `capset`/`prctl` least-privilege drop (ADR-007) |
 | `session.cyr` | ✓ | PTY allocation, raw termios, `poll` I/O relay, session/keystroke log writer (ADR-008) |
 | `lsm.cyr` | ✓ | SELinux / AppArmor exec-context transitions via `/proc/self/attr/exec` (ADR-009) |
@@ -305,26 +312,32 @@ None of it is consumable as a library — its top-level exit call
 would fire inside a consumer's `main()`.
 
 `dist/shakti.cyr` is the **consumer bundle**. `cyrius distlib` reads
-`[build] modules` from `cyrius.cyml`, concatenates each listed file
-in order, strips every `include` directive, and writes the result.
-Consumers `include "dist/shakti.cyr"` and supply their own stdlib
-surface via `[deps] stdlib = [...]`.
+`[lib] modules` from `cyrius.cyml` and concatenates the listed files in
+order. It drops the includes of files under `src/`, keeps those of
+`lib/`, and puts the includes that the bundle proved to need at the top. The
+names of those stdlib modules also go into `dist/shakti.deps`, from
+which a consumer's `cyrius deps` vendors them. A consumer includes
+`lib/shakti.cyr` and lists only the stdlib modules its own code uses.
 
 ### Bundle contents
 
-The 9-file bundle order (defined in `cyrius.cyml [build] modules`)
-is the same order `src/lib.cyr` `include`s them, because cyrius is
-single-pass — every symbol must be defined before it's referenced:
+The bundle has 12 files, in the order of `cyrius.cyml [lib] modules`, which
+is the order in which `src/lib.cyr` includes them. The order is for the
+reader: cyrius finds a function or a constant wherever in the program it is
+defined.
 
 ```
 src/lib.cyr   →  SHK_ERR_* enum, constants, default paths; includes
                  lib/sakshi.cyr (external dep) before the modules below
 src/validate.cyr   ←  uses SHK_ERR_*
+src/caps.cyr       ←  stdlib only
+src/session.cyr    ←  stdlib only
+src/lsm.cyr        ←  stdlib only
 src/env.cyr        ←  stdlib only
 src/identity.cyr   ←  uses SHK_ERR_IO
 src/timestamp.cyr  ←  uses validate_username + default_timestamp_dir
 src/audit.cyr      ←  uses sakshi_* (structured logging) + str builders
-src/auth.cyr       ←  stdlib only
+src/auth.cyr       ←  uses SHK_ERR_* + lib/pam.cyr
 src/policy.cyr     ←  uses command_matches + MAX_COMMAND_LEN_DEFAULT + STAT_*
 src/api.cyr        ←  uses everything above
 ```
@@ -347,32 +360,32 @@ the git tag would otherwise compile against stale symbols.
 
 The bundle is not versioned separately from the source — shakti's
 `VERSION` file drives everything. Consumers pin the git tag (e.g.
-`tag = "0.6.3"`), which is cut from the same commit that carries
+`tag = "0.7.5"`), which is cut from the same commit that carries
 the matching `dist/shakti.cyr`.
 
-Cyrius toolchain for consumers: the version pinned in `cyrius.cyml`
-(`[package].cyrius`, currently **6.2.12**). Consumers must also carry
-`"pam"` in their stdlib list and declare the `sakshi` dep (see
-README § Dependencies).
+Cyrius toolchain for consumers: 6.7.22 or later; built and tested with the
+version pinned in `cyrius.cyml` (`[package].cyrius`). `cyrius deps` brings
+the stdlib modules that `dist/shakti.deps` names, and the sakshi tag that
+shakti's own `cyrius.cyml` names.
 
 ## Consumer API
 
 Shakti exposes a cyrius library API for AGNOS consumers. See
 [`docs/guides/integration.md`](../guides/integration.md) for the full
-consumer guide (manifest layout, public surface table, bundle vs
-piecemeal module pickup, default paths, cyrius version floor).
+consumer guide (manifest layout, public surface table, bundle
+layout, default paths, cyrius version floor).
 
-Consumers and their auth mode:
+The planned consumers and their auth mode (none of them uses the bundle yet;
+roadmap, 0.9.x):
 
 - **argonaut** (init system): `AUTH_SKIP` — already authenticated at boot
 - **agnoshi** (shell): `AUTH_INTERACTIVE` — full sudo experience
 - **daimon** (agent): `AUTH_TIMESTAMP_ONLY` — no terminal available
-- **ark** (package manager): `AUTH_TIMESTAMP_ONLY` for privileged ops
 
 ### Minimal consumer example
 
 ```cyrius
-include "dist/shakti.cyr"
+include "lib/shakti.cyr"      # where `cyrius deps` puts it
 
 fn run_privileged(caller, command_argv) {
     var policy = load_policy(default_policy_path());

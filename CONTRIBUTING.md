@@ -7,16 +7,22 @@ Thank you for your interest in contributing to Shakti!
 1. Fork the repository
 2. Create a feature branch
 3. Make your changes
-4. Run `make check` to verify
+4. Run the checks below
 5. Submit a pull request
 
 ## Development
 
 ```bash
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+cyrius deps                                   # stdlib + sakshi into lib/
+cyrius build src/main.cyr build/shakti
+cyrius test                                   # unit + property-fuzz suites
+sh tests/integration/cli.sh build/shakti      # CLI + consumer bundle
+cyrius lint src/*.cyr
+cyrius distlib                                # dist/ must match src/
 ```
+
+The toolchain version is the one pinned in `cyrius.cyml`. The format check
+runs file by file; the loop is in `CLAUDE.md`, under *Cleanliness check*.
 
 ## Security
 

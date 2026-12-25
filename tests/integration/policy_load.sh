@@ -137,23 +137,31 @@ printf 'root:x:0:\nu1:x:1:\n' > "$ETC/group"
 NS="unshare -Urm --map-auto"
 if [ "$(id -u)" = "0" ]; then NS="unshare -m"; fi
 # as_root / as_u1 ARGS...: run the setuid shakti with $ETC mounted on /etc.
+# u1 PROGRAM ARGS...: any program, as uid 1.
 as_root() { $NS sh -c 'mount --bind "$0" /etc && exec "$@"' "$ETC" "$SDIR/shakti" "$@"; }
-as_u1() {
+u1() {
     $NS sh -c 'mount --bind "$0" /etc && exec setpriv --reuid=1 --regid=1 --clear-groups "$@"' \
-        "$ETC" "$SDIR/shakti" "$@"
+        "$ETC" "$@"
 }
+as_u1() { u1 "$SDIR/shakti" "$@"; }
 put() { printf "$2" > "$1"; chmod 0600 "$1"; }
 HEAD='[defaults]\nrequire_auth = false\naudit_log = false\n[[rules]]\nuser = "*"\nrequire_auth = false\n'
 
-# The policy is mode 0600, so a -c that succeeds for uid 1 means that the
-# setuid bit took effect and that the installed policy was read. Otherwise
-# the tier would prove nothing, so skip it. (-c prints warnings here: the
-# rules need no password.)
 put "$POLICY" "${HEAD}commands = [\"/usr/bin/id -u\"]\n"
 put "$OTHER" "${HEAD}commands = [\"/usr/bin/id -u\", \"/usr/bin/whoami\"]\n"
+
+# Whether the setuid bit has an effect here is asked of a setuid copy of
+# `id`, not of shakti: a broken shakti would read as a host that cannot, and
+# the tier would be skipped.
 if command -v setpriv >/dev/null 2>&1 && [ -x /usr/bin/id ] && [ -x /usr/bin/whoami ] \
-    && as_u1 -c >/dev/null 2>&1; then
+    && cp /usr/bin/id "$SDIR/id" && chmod 4755 "$SDIR/id" \
+    && [ "$(u1 "$SDIR/id" -u 2>/dev/null)" = "0" ]; then
     echo "Tier 3: setuid-root binary, caller uid 1, its own /etc"
+
+    # The policy is mode 0600: uid 1 reads it only through the setuid bit.
+    # (-c prints warnings here: the rules need no password.)
+    as_u1 -c >/dev/null 2>&1
+    is "-c reads the installed policy" "$?" "0"
 
     # Without -p nothing changes for a non-root caller.
     is "the installed policy still runs a command it allows" "$(as_u1 /usr/bin/id -u 2>/dev/null)" "0"

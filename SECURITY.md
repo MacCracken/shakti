@@ -10,8 +10,9 @@ Please report security issues privately via GitHub Security Advisories or email 
 
 | Version | Supported | Notes |
 |---|---|---|
-| 0.7.4 and later | Yes | Current. ⚠ Through 0.7.3 any user could choose the policy with `-p`; see the CHANGELOG. |
-| 0.7.0–0.7.3 | No | Upgrade to 0.7.4. |
+| 0.7.5 and later | Yes | Current. |
+| 0.7.4 | No | Upgrade to 0.7.5. A caller could keep a command out of the audit log, and as uid 0, where `unix_chkpwd` is missing or cannot be run, any password could be accepted; see the CHANGELOG. |
+| 0.7.0–0.7.3 | No | Upgrade to 0.7.5. ⚠ Any user could choose the policy with `-p`; see the CHANGELOG. |
 | 0.6.x   | No | Superseded. Real PAM auth (`unix_chkpwd`, ADR-006), capability drop (ADR-007), session logging (ADR-008), SELinux/AppArmor exec contexts (ADR-009). |
 | 0.3.x–0.5.x | No | Superseded Cyrius-port releases. |
 | 0.1.x–0.2.x | No  | Early Rust build (`rust-old/`) and initial Cyrius port. No security backports. |
@@ -20,7 +21,7 @@ Please report security issues privately via GitHub Security Advisories or email 
 
 - All authentication attempts are audit-logged (`src/audit.cyr`)
 - Environment is sanitised before exec — `LD_*` and `BASH_FUNC_*`
-  blocked by prefix, plus a 52-entry explicit blocklist of
+  blocked by prefix, plus a 54-entry explicit blocklist of
   shell / locale / interpreter variables (see
   [ADR-004](docs/adr/004-env-sanitization-strategy.md))
 - Command arguments validated against shell injection
@@ -38,8 +39,8 @@ Structured for an external reviewer:
 
 - [`docs/architecture/threat-model.md`](docs/architecture/threat-model.md)
   — attacker classes (A1–A5 in scope, A6–A8 out of scope), trust
-  boundaries, an assumption register (S1–S10), **11** threat vectors
-  (T1–T11) with mitigations and residual risk, non-goals, and open
+  boundaries, an assumption register (S1–S10), **14** threat vectors
+  (T1–T14) with mitigations and residual risk, non-goals, and open
   gaps.
 - [`docs/audit/2026-04-20-external-cve-review.md`](docs/audit/2026-04-20-external-cve-review.md)
   — known CVE-by-CVE coverage against shakti's implementation: sudo,

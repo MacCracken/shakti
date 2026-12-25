@@ -37,7 +37,7 @@ fn _lsm_active_has(name) {
 # rather than writing to whatever owns that node. Returns 0 on success.
 fn lsm_set_selinux_exec(ctx) {
     if (_lsm_active_has("selinux") == 0) { return 0 - 1; }
-    var fd = syscall(SYS_OPEN, _selinux_exec_path(), O_WRONLY, 0);
+    var fd = sys_open(_selinux_exec_path(), O_WRONLY, 0);
     if (fd < 0) { return 0 - 1; }
     var n = strlen(ctx);
     var w = sys_write(fd, ctx, n);
@@ -59,8 +59,8 @@ fn lsm_set_apparmor_exec(profile) {
     var data = str_data(s);
     var n = str_len(s);
 
-    var fd = syscall(SYS_OPEN, _apparmor_exec_path(), O_WRONLY, 0);
-    if (fd < 0) { fd = syscall(SYS_OPEN, _selinux_exec_path(), O_WRONLY, 0); }
+    var fd = sys_open(_apparmor_exec_path(), O_WRONLY, 0);
+    if (fd < 0) { fd = sys_open(_selinux_exec_path(), O_WRONLY, 0); }
     if (fd < 0) { return 0 - 1; }
     var w = sys_write(fd, data, n);
     sys_close(fd);

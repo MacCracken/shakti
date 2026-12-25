@@ -6,15 +6,15 @@
 
 - **Type**: Cyrius binary + library (ships `build/shakti` CLI + `dist/shakti.cyr` consumer bundle)
 - **License**: GPL-3.0-only
-- **MSRV**: 1.89
-- **Version**: SemVer — current in `VERSION` (0.7.0), the single source of truth
+- **Toolchain**: the cyrius release pinned in `cyrius.cyml`
+- **Version**: SemVer — current in `VERSION`, the single source of truth
 - **Genesis repo**: [agnosticos](https://github.com/MacCracken/agnosticos)
 - **Philosophy**: [AGNOS Philosophy & Intention](https://github.com/MacCracken/agnosticos/blob/main/docs/philosophy.md)
 - **Standards**: [First-Party Standards](https://github.com/MacCracken/agnosticos/blob/main/docs/development/applications/first-party-standards.md)
 
 ## Consumers
 
-argonaut (init system), agnoshi (shell `sudo` equivalent), daimon (agent privilege operations)
+Planned (roadmap, 0.9.x): argonaut (init system), agnoshi (shell `sudo` equivalent), daimon (agent privilege operations)
 
 ## Development Process
 
@@ -90,12 +90,10 @@ catches this locally.
 
 - Never skip benchmarks
 - Security-critical code — privilege escalation is a high-value attack target
-- Zero unwrap/panic — must never crash with elevated privileges
+- Must never crash with elevated privileges
 - All authentication paths must be audit-logged (success and failure)
 - Environment sanitization must be comprehensive — remove all LD_* variables
 - Command validation must reject shell injection vectors
-- `#[non_exhaustive]` on ALL public enums (forward compatibility)
-- `#[must_use]` on all pure functions
 
 ## DO NOT
 

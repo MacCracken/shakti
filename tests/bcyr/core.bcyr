@@ -86,7 +86,7 @@ fn bench_authz_denied() {
 }
 
 # ── sanitize_environment ────────────────────
-# Reads /proc/self/environ each call — slower path, small batch.
+# Copies the whole environment each call — slower path, small batch.
 
 var _BENCH_ENV_KEEP = 0;
 

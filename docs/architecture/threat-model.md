@@ -11,13 +11,15 @@ escalation tool. It accepts a command from an unprivileged caller,
 authorises it against a TOML policy, authenticates the caller, and
 execs the command as a target user (typically root).
 
-This document covers shakti 0.6.x (cyrius port). The T1–T12 vectors below
-were written against the core auth/policy/exec surface; the newer
+This document covers shakti 0.7.x (cyrius port). Most of the T1–T14
+vectors below were written against the core auth/policy/exec surface; the newer
 exec-path features — capability drop (ADR-007), session-logging PTY relay
 (ADR-008), SELinux/AppArmor exec contexts (ADR-009), and the opt-in NSS
 group backend (ADR-010, T12) — are reviewed in
 [`../audit/2026-06-02-internal-review.md`](../audit/2026-06-02-internal-review.md)
-and get a dedicated CVE/0-day pass in 0.7.0. The Rust 0.1.x line is
+and had a dedicated CVE/0-day pass in 0.7.0
+([`../audit/2026-06-16-0.7.0-cve-audit.md`](../audit/2026-06-16-0.7.0-cve-audit.md)).
+The Rust 0.1.x line is
 preserved in `rust-old/` for reference and is not in scope.
 
 ## Attacker classes
@@ -77,10 +79,9 @@ policy linter output in `src/policy.cyr:lint_policy`.
   sniffing. Not addressed.
 - **A8 — Upstream supply chain**: a compromised cyrius toolchain
   binary could emit a backdoor at compile time. Mitigated externally
-  via reproducible cc5 self-host and `cyrius deps --lock` (noted in
-  [`dependency-watch.md`](../development/dependency-watch.md); the
-  per-shakti lockfile is empty today — the toolchain is the trust
-  root).
+  via the compiler's reproducible self-host. shakti's `cyrius.lock`
+  pins the hash of every stdlib file and the commit of sakshi, and
+  CI checks it; the toolchain itself stays the trust root.
 
 ## Trust boundaries
 
@@ -109,7 +110,7 @@ invalidates the corresponding threat-class mitigations.
 | # | Assumption | If violated |
 |---|---|---|
 | S1 | `/etc/passwd` and `/etc/group` are writable only by root | caller identity + target lookup can be forged |
-| S2 | `/usr/bin/su` behaves canonically: reads password from stdin, runs `-c true`, exits 0 iff password matched | authentication can succeed with wrong password, or be bypassed entirely |
+| S2 | `/usr/bin/su`, started by a uid other than 0, behaves canonically: reads password from stdin, runs `-c true`, exits 0 iff password matched. (For uid 0 it asks for nothing, so `su_authenticate` refuses to answer there.) Used only where `unix_chkpwd` is missing or could not be run, which a failed pipe or fork counts as | authentication can succeed with wrong password, or be bypassed entirely |
 | S3 | Kernel enforces `setuid(uid)` semantics — if caller wasn't already uid 0, the syscall rejects any uid the process is not permitted to assume | privilege drop could fail silently and leave elevated uid intact |
 | S4 | Kernel enforces `O_NOFOLLOW` atomically: the open(2) call rejects symlinks without a stat/open race window | timestamp TOCTOU comes back ([ADR-001](../adr/001-timestamp-o-nofollow.md)) |
 | S5 | `close_range(3, -1, 0)` is available (Linux ≥ 5.9) | fd sanitisation silently no-ops; inherited fds leak to target |
@@ -146,7 +147,7 @@ menu including all 12 metachars).
 `BASH_FUNC_cd%%=()$(malicious) shakti bash`.
 
 **Mitigation**: three layers in `src/env.cyr` — prefix blocking of
-`LD_*` and `BASH_FUNC_*` (ShellShock), explicit blocklist of 52
+`LD_*` and `BASH_FUNC_*` (ShellShock), explicit blocklist of 54
 shell/locale/interpreter names, allow-list default. See
 [ADR-004](../adr/004-env-sanitization-strategy.md).
 
@@ -159,8 +160,9 @@ env var the blocklist doesn't know about. Mitigated by the
 allow-list default — only `TERM`, `LANG`, `TZ`, `DISPLAY`,
 `XAUTHORITY`, etc. pass through unless policy `env_keep` opts in.
 
-**Test coverage**: `env.tcyr` (63 cases, includes `LD_FUTURE_EXPLOIT`
-as a forward-compat check + `BASH_FUNC_*` catch-all).
+**Test coverage**: `env.tcyr` (80 assertions, and one more for each safe
+variable set where it runs; includes `LD_FUTURE_EXPLOIT` as a forward-compat
+check + `BASH_FUNC_*` catch-all).
 
 ### T3 — Timestamp file tampering (A4 symlink race, A3 ptrace)
 
@@ -234,10 +236,10 @@ Signals `SIGINT`, `SIGQUIT`, `SIGTSTP` are masked during the auth
 window so Ctrl-C can't leave a partial state.
 
 **Residual risk**: the kernel pipe buffer holding the password en
-route to `su` is not under shakti's control. `su` reads from fd 0
-once and proceeds. Between fork and exec, the password is
-momentarily in the pipe buffer. Mitigated by the short window and
-su's canonical behaviour (S2).
+route to `unix_chkpwd` (or, where that cannot be run, `su`) is not under
+shakti's control. The helper reads from fd 0 once and proceeds; until
+then the password is in the pipe buffer. Mitigated by the short window
+and the helper's canonical behaviour (S2 for `su`).
 
 **Test coverage**: absence of a crash in `auth.tcyr`; the zeroise is
 an emit-level guarantee (cyrius v5.3.5 tests this generically).
@@ -409,6 +411,63 @@ surface to the two group symbols.
 live libc path requires the helper + an NSS source and is an integration
 concern.
 
+### T13 — An ignored SIGCHLD hides how a child ended (A1)
+
+**Attack**: ignore SIGCHLD and start shakti. The disposition survives
+`execve`, setuid included, and under it the kernel reaps shakti's children
+itself: `waitpid` fails, and a caller that does not look reads whatever was
+in its status word.
+
+**Mitigation**: `shk_run` sets SIGCHLD back to its default before anything
+else, so neither shakti nor the command it runs keeps the caller's choice.
+Behind it, every `waitpid` in the CLI and in the library's `su` fallback
+requires the child's own pid: a status that nobody saw is a failed
+authentication, or exit 1 with a message for a command. `lib/pam.cyr` does
+the same for `unix_chkpwd` since cyrius 6.6.20 (CYRIUS-2026-0029).
+
+**History**: with cyrius before 6.6.20 a wrong password could authenticate
+this way. In shakti 0.7.3 and 0.7.4 none did, the right one included.
+Through 0.7.4 a command on a PTY ended with exit 0 under it, whatever its
+own status was.
+
+**Residual risk**: the library leaves the consumer's signal dispositions
+alone. A consumer of `authenticate()` that ignores SIGCHLD gets a refusal
+for every password.
+
+**Test coverage**: `tests/integration/auth.sh`,
+`auth.tcyr:t_unobserved_verdict_is_no_authentication`.
+
+### T14 — A file size limit keeps a command off the record (A1, A2)
+
+**Attack**: set the file size limit to 0, ignore or block SIGXFSZ, and start
+shakti. All three survive `execve`, setuid included. The write to
+`/var/log/agnos/sudo.log` then fails without a word and the command runs. With
+`log_session` the transcript stays empty as well.
+
+**Mitigation**: before anything else `shk_run` lifts the limit, sets SIGXFSZ
+back to its default and unblocks it. The command gets the caller's limit back
+just before `execve`. Raising a hard limit takes CAP_SYS_RESOURCE, which
+setuid-root has and a container may withhold: there SIGXFSZ ends shakti at the
+first log write that does not fit, before the command starts. A transcript
+whose header cannot be written, whatever the reason, refuses the command.
+
+**History**: through 0.7.4 any caller with a rule could do this.
+
+**Residual risk**:
+1. The audit file is otherwise best effort. Where it cannot be written for
+   another reason (no directory, a full disk), the command runs, and the line
+   on stderr is all there is.
+2. Where a hard limit cannot be lifted, one that has room for the audit line
+   and the header ends the relay later, and the transcript with it. The caller
+   can end the relay with `kill` anyway; see the roadmap, *The record of a
+   command*.
+3. For a command on a PTY it is shakti that writes to the caller's stdout, so
+   the caller's limit does not hold for that output.
+4. The library leaves the consumer's limits and signals alone.
+
+**Test coverage**: `tests/integration/audit_log.sh`,
+`session.tcyr:t_header_says_it_was_not_written`.
+
 ## Non-goals
 
 - **Rate limiting across invocations.** Each shakti invocation gets
@@ -434,8 +493,9 @@ concern.
 |---|---|---|
 | ~~LDAP / sssd **group** resolution~~ — **shipped 0.6.4** ([ADR-010](../adr/010-nss-group-dispatch-via-fdlopen.md)), opt-in via `nss_groups`; new vector tracked as T12 | done | No — closed |
 | LDAP-only **passwd** (primary GID via `getpwnam_r`) | follow-on to ADR-010; files-based today | No |
-| Internal CVE/0-day audit | roadmap 0.7.0 + [v1.0 Criteria] | Yes — this document is input |
-| Consumer integration (argonaut/agnoshi/daimon/ark) | roadmap 0.9.x + v1.0 Criteria | Yes — consumer-side work |
+| ~~Internal CVE/0-day audit~~ — **done in 0.7.0** ([findings](../audit/2026-06-16-0.7.0-cve-audit.md)) | done | No — closed |
+| What a caller can still do to the record of a command | roadmap, *The record of a command* | No |
+| Consumer integration (argonaut/agnoshi/daimon) | roadmap 0.9.x + v1.0 Criteria | Yes — consumer-side work |
 
 ## Related documents
 

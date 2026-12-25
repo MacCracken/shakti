@@ -6,7 +6,9 @@
 # well-formed header and footer.
 #
 # Unprivileged: needs only a working /dev/ptmx (PTY allocation), no root.
-# If PTY allocation is unavailable, SKIPs cleanly.
+# SKIPped where /dev/ptmx does not open. The shell finds that out, not the
+# probe: a broken PTY allocation in src/session.cyr would otherwise read as a
+# host without PTYs.
 #
 # Usage: sh tests/integration/session_log.sh
 #   Exit 0 = passed or skipped; 1 = a real failure.
@@ -14,6 +16,11 @@
 set -u
 PASS=0
 FAIL=0
+
+if ! sh -c '[ -c /dev/ptmx ] && : <>/dev/ptmx' 2>/dev/null; then
+    echo "SKIP: session logging (/dev/ptmx does not open here)"
+    exit 0
+fi
 
 PROBE_SRC="tests/integration/session_probe.cyr"
 PROBE_BIN="build/session-probe"
@@ -31,11 +38,7 @@ out=$("$PROBE_BIN" "$LOG" < /dev/null 2>&1)
 rc=$?
 
 if [ ! -s "$LOG" ]; then
-    # No PTY available (e.g. sandbox without /dev/ptmx) — skip, don't fail.
-    echo "SKIP: session log empty (rc=$rc) — no usable PTY in this environment."
-    echo "  probe stderr: ${out:-<none>}"
-    rm -f "$LOG"
-    exit 0
+    echo "the probe wrote no session log (rc=$rc): ${out:-<no message>}"
 fi
 
 content=$(cat "$LOG")
@@ -94,6 +97,8 @@ if [ "$(id -u)" = "0" ] && [ -x "$BIN" ]; then
         id nobody >/dev/null 2>&1 && TARGET="nobody"
         DIR="$(mktemp -d /tmp/shakti-sess-XXXXXX)"
         POL="$(mktemp /tmp/shakti-sesspol-XXXXXX.toml)"
+        # Outside $DIR, which the target user cannot enter.
+        MARK="$(mktemp /tmp/shakti-sessmark-XXXXXX.txt)"
         chown root:root "$DIR" "$POL"
         chmod 0700 "$DIR"
         chmod 0644 "$POL"
@@ -111,9 +116,9 @@ commands = ["$GREP *"]
 require_auth = false
 EOF
         # echo a marker via grep so it lands in the transcript.
-        echo "SESSION-MARKER-9137" > "$DIR/marker.txt"
-        chmod 0644 "$DIR/marker.txt"
-        "$BIN" -p "$POL" -u "$TARGET" -- "$GREP" SESSION-MARKER "$DIR/marker.txt" </dev/null >/dev/null 2>&1
+        echo "SESSION-MARKER-9137" > "$MARK"
+        chmod 0644 "$MARK"
+        "$BIN" -p "$POL" -u "$TARGET" -- "$GREP" SESSION-MARKER "$MARK" </dev/null >/dev/null 2>&1
         transcript=$(cat "$DIR"/*.log 2>/dev/null)
         case "$transcript" in
             *"SESSION-MARKER-9137"*) PASS=$((PASS + 1)) ;;
@@ -127,7 +132,7 @@ EOF
             *"=== shakti session "*) PASS=$((PASS + 1)) ;;
             *) FAIL=$((FAIL + 1)); echo "FAIL: root full-path transcript missing header" ;;
         esac
-        rm -rf "$DIR" "$POL"
+        rm -rf "$DIR" "$POL" "$MARK"
     fi
 fi
 

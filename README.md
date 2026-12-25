@@ -12,8 +12,8 @@ the original Rust implementation preserved in `rust-old/`.
 ## Security Properties
 
 - Real PAM authentication via Linux-PAM's `unix_chkpwd(8)` helper
-  (honours `/etc/shadow` + NSS: files, LDAP, SSSD); `su` only as a
-  helper-missing fallback
+  (honours `/etc/shadow` + NSS: files, LDAP, SSSD); `su` only where that
+  helper is missing or cannot be run
 - All attempts (success and failure) are audit-logged
 - Environment is sanitized before exec (LD_*, BASH_FUNC_*, interpreter
   injection vectors all blocked)
@@ -38,7 +38,7 @@ cyrius distlib                  # regenerate dist/shakti.cyr bundle
 
 Requires the [Cyrius](https://github.com/MacCracken/cyrius) toolchain
 pinned in `cyrius.cyml` (`[package].cyrius`). The stdlib and the `sakshi`
-dep are resolved into `lib/` by `cyrius deps` (gitignored, not vendored);
+dep are resolved into `lib/` by `cyrius deps` (gitignored);
 `cyrius.lock` pins their hashes for reproducible builds.
 
 ## Install
@@ -67,13 +67,15 @@ sh tests/integration/cli.sh          # CLI + consumer-bundle probe
 
 ```
 src/
-  main.cyr        entry point: CLI parsing, signal masking, exec flow
+  main.cyr        entry point: signal handling, password prompt, exec flow
+  cli.cyr         command-line parsing (binary only)
   lib.cyr         shared error codes, constants, module includes
   validate.cyr    username / command validation + pattern matching
   caps.cyr        Linux capability name↔bit table + capset/prctl drop
   session.cyr     PTY allocation, raw termios, poll relay + session log
   lsm.cyr         SELinux / AppArmor exec-context (/proc/self/attr/exec)
   env.cyr         environment sanitization (unsafe/safe lists)
+  identity.cyr    /etc/passwd + /etc/group lookups, opt-in NSS groups
   timestamp.cyr   credential cache with TTY isolation + O_NOFOLLOW
   audit.cyr       audit logging (file + stderr)
   auth.cyr        authentication (PAM via unix_chkpwd; su fallback)
@@ -85,39 +87,24 @@ See `docs/architecture/overview.md` for the full security model.
 
 ## Consumer API
 
-Shakti ships as a library in two forms:
+Shakti ships as a library in one file, **`dist/shakti.cyr`** (`cyrius
+distlib` output). `cyrius deps` puts it into the consumer's `lib/`, with the
+stdlib leaves that `dist/shakti.deps` names.
 
-- **`dist/shakti.cyr`** — single-file bundle (`cyrius distlib`
-  output). Drop-in `include`; consumer declares the stdlib surface.
-- **`src/*.cyr` modules** — piecemeal pickup for consumers that want
-  a subset (e.g. validation only, no auth).
+**Dependencies.** The bundle includes sakshi (structured audit logging) as
+well. `cyrius deps` reads the tag from shakti's own `cyrius.cyml` and locks it
+in the consumer's `cyrius.lock`, so `[deps.shakti]` is all that a consumer
+declares for it.
 
-**Dependencies.** The bundle leaves `sakshi_*` (structured audit
-logging) as unresolved symbols, just like the stdlib — Cyrius does not
-resolve transitive deps, so a consumer of `dist/shakti.cyr` must declare
-sakshi in its own `cyrius.cyml` alongside `[deps.shakti]`:
+The API (`src/api.cyr`) has an auth mode for each planned consumer. None of
+them uses the bundle yet (roadmap, 0.9.x):
 
-```toml
-[deps.sakshi]
-git = "https://github.com/MacCracken/sakshi.git"
-tag = "2.3.0"
-modules = ["dist/sakshi.cyr"]
-```
+- **argonaut** (init system): `AUTH_SKIP` — already authenticated at boot
+- **agnoshi** (shell): `AUTH_INTERACTIVE` — full sudo experience
+- **daimon** (agent): `AUTH_TIMESTAMP_ONLY` — no terminal available
 
-Keep the tag in sync with shakti's `cyrius.cyml` if it moves.
-
-The bundle also references the stdlib `pam` module (`pam_unix_authenticate`,
-for `unix_chkpwd`-based password verification — see ADR-006). Unlike
-sakshi this is part of the cyrius stdlib, not a git dep, so a consumer
-only needs `"pam"` present in its `[deps].stdlib` list (shakti's own list
-in `cyrius.cyml` is the reference).
-
-Four AGNOS consumers integrate via `src/api.cyr`:
-
-- **argonaut** (init system): uses `AUTH_SKIP` — already authenticated at boot
-- **agnoshi** (shell): uses `AUTH_INTERACTIVE` — full sudo experience
-- **daimon** (agent): uses `AUTH_TIMESTAMP_ONLY` — no terminal available
-- **ark** (package manager): uses `AUTH_TIMESTAMP_ONLY` for privileged ops
+**ark** (package manager) runs the `shakti` command for its privileged steps
+and needs no bundle.
 
 See [`docs/guides/integration.md`](docs/guides/integration.md) for the
 full consumer guide (manifest layout, API surface, default paths,

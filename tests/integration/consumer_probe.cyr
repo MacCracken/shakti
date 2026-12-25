@@ -4,31 +4,16 @@
 # This file models exactly what a downstream (ark, argonaut,
 # agnoshi, daimon, …) would do to pull shakti as a dep:
 #
-#   1. Declare the stdlib surface shakti expects.
-#   2. Include the bundled `dist/shakti.cyr`.
-#   3. Call the public API.
+#   1. Include the bundled `dist/shakti.cyr`.
+#   2. Call the public API.
 #
 # Compile with:
 #   cyrius build tests/integration/consumer_probe.cyr build/consumer-probe
 #   ./build/consumer-probe
 # Expected output: "consumer probe OK\n" and exit 0.
 #
-# Run the cyrius.cyml stdlib list matches — without it, the bundle
-# errors on undefined `alloc`/`vec_new`/`SYS_*` because distlib
-# strips all include directives. Keep this list in sync with the
-# `[deps] stdlib` section of cyrius.cyml.
-
-# NSS group backend (ADR-010): the bundle references libc-via-fdlopen
-# symbols (getgrouplist/getgrgid_r path). A consumer that enables
-# `[defaults] nss_groups` must supply fdlopen + its requires (mmap,
-# dynlib → fnptr/result) — add "mmap", "dynlib", "fdlopen" to [deps]
-# stdlib and include the chain here, ahead of the bundle. Consumers that
-# never enable nss_groups can omit these: the four `undefined function
-# 'fdlopen_*'` warnings are benign (the NSS branch is inert when the flag
-# is off). We include them so this probe builds warning-clean.
-include "lib/mmap.cyr"
-include "lib/dynlib.cyr"
-include "lib/fdlopen.cyr"
+# The bundle includes what it needs itself, the stdlib modules and sakshi.
+# In a consumer's project `cyrius deps` brings them.
 
 include "dist/shakti.cyr"
 

@@ -1,18 +1,14 @@
 # identity.cyr — user/group identity lookup
 #
-# Local-files identity backend split across two paths:
-#
 #   passwd lookups   — local /etc/passwd parser in this file
 #                      (identity_lookup_uid / identity_lookup_user).
-#   group lookups    — delegated to lib/grp.cyr's /etc/group reader
+#   group lookups    — lib/grp.cyr's /etc/group reader by default
 #                      (identity_lookup_groups / identity_lookup_gids).
 #
-# NSS modules (LDAP / sssd / nscd) are NOT consulted on either path;
-# both bypass NSS entirely. Restoring real NSS dispatch needs the
-# libc fdlopen path (cyrius v5.5.34+), which adds setuid attack
-# surface that hasn't been threat-modeled — tracked as a future
-# blocker on the roadmap. ~95% of Linux deployments use
-# `passwd: files / group: files` and are unaffected.
+# The policy key `nss_groups` sends the group lookups through libc instead,
+# and so to whatever NSS modules the host has (LDAP / sssd / nscd): see
+# ADR-010 and "Real-NSS group dispatch" below. passwd lookups never consult
+# NSS, so a target user has to be in the local file.
 
 # Maximum bytes read from /etc/passwd and /etc/group. Real systems
 # rarely exceed a few KB locally; remote NSS will not pass through
@@ -267,6 +263,22 @@ fn _identity_nss_getgrgid_name(gid) {
     return copy;
 }
 
+# lib/grp.cyr reads /etc/group once, into a block it keeps. That block must
+# not come from a scope the library's caller opened (`alloc_push`): once the
+# caller resets the scope and uses it again, the next lookup would find its
+# groups in whatever was written there. So have it read here, first, with the
+# free-list allocator, whose blocks nobody else takes back. cyrius does this
+# itself from 6.8.1 on; drop this function when the pin gets there.
+fn _identity_grp_load() {
+    # Refused with a thread running (nothing routes then) or 16 scopes open.
+    if (alloc_push(fl_allocator()) < 0) { return 0; }
+    var rec[24];
+    var names[512];
+    grp_getgrgid(0, &rec, &names, 512);
+    alloc_pop();
+    return 0;
+}
+
 # ── Public: collect group NAMES the user belongs to ──
 # Returns vec<cstr> of group names. Includes the user's primary
 # group when known (matches getgrouplist(3) / sudo semantics — a
@@ -282,6 +294,7 @@ fn identity_lookup_groups(username) {
     var groups = vec_new();
     if (username == 0) { return groups; }
     if (strlen(username) == 0) { return groups; }
+    _identity_grp_load();
 
     # Backend selection: NSS only if requested AND the trusted bootstrap
     # succeeds; otherwise the files reader below.
@@ -385,6 +398,7 @@ fn identity_lookup_gids(username, primary_gid, out_buf, max_count) {
 
     if (username == 0) { return count; }
     if (strlen(username) == 0) { return count; }
+    _identity_grp_load();
 
     # Both backends write i64 gids at 8-byte stride into scratch; narrow
     # to u32 at the API boundary (Linux gid_t is 32-bit). getgrouplist

@@ -4,10 +4,11 @@
 # Covers CLI paths where no policy load is attempted:
 #   --version, --help, no args, unknown option.
 #
-# Paths that require a root-owned policy file: --list and --check are
-# covered by policy_load.sh, in a user namespace. --invalidate and the main
-# exec flow are not exercised here — they need a CI runner with sudo or
-# fakeroot. Tracked on the roadmap.
+# The paths that need a root-owned policy are in the suites that this one runs
+# at its end, in user namespaces: --list, --check and --policy in
+# policy_load.sh, the password, --invalidate and the exit status of a command
+# in auth.sh, and what a command leaves on record in audit_log.sh. Each prints
+# SKIP for what the host does not allow.
 #
 # Exit codes:
 #   0 — all assertions passed
@@ -170,6 +171,26 @@ if sh "$SCRIPT_DIR/policy_load.sh" "$BIN"; then
 else
     FAIL=$((FAIL + 1))
     echo "FAIL: policy_load.sh reported a policy-loading failure"
+fi
+
+# ── how a child ended ──────────────────────────
+# Delegated to auth.sh: the password helper's verdict and the exit status of
+# a command on a PTY, with SIGCHLD ignored by the caller as well.
+if sh "$SCRIPT_DIR/auth.sh" "$BIN"; then
+    PASS=$((PASS + 1))
+else
+    FAIL=$((FAIL + 1))
+    echo "FAIL: auth.sh reported an authentication failure"
+fi
+
+# ── the record of a command ──────────────────────────
+# Delegated to audit_log.sh: a caller cannot run a command without an audit
+# line, nor a logged session without a transcript.
+if sh "$SCRIPT_DIR/audit_log.sh" "$BIN"; then
+    PASS=$((PASS + 1))
+else
+    FAIL=$((FAIL + 1))
+    echo "FAIL: audit_log.sh reported a command without a record"
 fi
 
 echo
